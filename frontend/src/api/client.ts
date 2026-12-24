@@ -39,6 +39,15 @@ export function wsUrl(path: string): string {
   return `${proto}//${window.location.host}${apiUrl(path)}`;
 }
 
+export class HTTPError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'HTTPError';
+    this.status = status;
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiUrl(url), {
     credentials: 'include',
@@ -57,7 +66,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore
     }
-    throw new Error(msg);
+    throw new HTTPError(res.status, msg);
   }
   return res.json() as Promise<T>;
 }
@@ -234,6 +243,10 @@ export const api = {
     request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  cancelSession: (id: string) =>
+    request<{ ok: boolean; cancelled: boolean }>(`/api/sessions/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
   respondPermission: (
     sessionId: string,
     payload: { request_id: string; option_id?: string; cancelled?: boolean }
@@ -278,7 +291,7 @@ async function readSSEStream(
     } catch {
       // ignore
     }
-    throw new Error(msg);
+    throw new HTTPError(res.status, msg);
   }
   const reader = res.body?.getReader();
   if (!reader) throw new Error('浏览器不支持流式响应');
@@ -289,7 +302,7 @@ async function readSSEStream(
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
 
     let sepIdx: number;
     while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
@@ -311,6 +324,28 @@ async function readSSEStream(
       }
     }
   }
+}
+
+export async function subscribeSessionStream(
+  sessionId: string,
+  onEvent: (ev: ChatSSEEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/stream`), {
+    method: 'GET',
+    credentials: 'include',
+    headers: { Accept: 'text/event-stream' },
+    signal,
+  });
+
+  await readSSEStream(res, (_eventName, data) => {
+    try {
+      const parsed = JSON.parse(data) as ChatSSEEvent;
+      onEvent(parsed);
+    } catch {
+      // ignore malformed frame
+    }
+  });
 }
 
 export async function streamSessionChat(

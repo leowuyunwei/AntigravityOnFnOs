@@ -12,6 +12,7 @@ import {
   Sun,
   Moon,
   X,
+  Loader2,
 } from 'lucide-react';
 import type { ActiveTab, AgyStatus, SessionSummary, ThemeMode } from '../types';
 import { WeChatIcon, TelegramIcon } from './ChannelIcons';
@@ -189,6 +190,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </span>
                     )}
                     <div className="truncate font-medium">{displayTitle}</div>
+                    {sess.running && (
+                      <span title="任务正在后台运行" className="shrink-0 text-indigo-500 dark:text-indigo-400">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      </span>
+                    )}
                   </div>
                   <div className="truncate text-[10px] text-slate-400 dark:text-slate-500">
                     {sess.workspace}

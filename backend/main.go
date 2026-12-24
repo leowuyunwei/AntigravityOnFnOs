@@ -119,6 +119,7 @@ func main() {
 	qqMgr.Close()
 	wechatMgr.Close()
 	tgMgr.Close()
+	srv.Close()
 	agyMgr.CloseAll()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

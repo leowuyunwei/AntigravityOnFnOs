@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
@@ -32,6 +34,9 @@ type Server struct {
 	gatewayPrefix string
 	upgrader      websocket.Upgrader
 	mux           *http.ServeMux
+	runMgr        *chatRunManager
+	chatRunner    chatRunnerFunc
+	sseHeartbeat  time.Duration
 }
 
 func New(
@@ -61,10 +66,19 @@ func New(
 			// actual access control is enforced by session cookie / single-use WS ticket.
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
-		mux: http.NewServeMux(),
+		mux:          http.NewServeMux(),
+		runMgr:       newChatRunManager(),
+		chatRunner:   agyMgr.RunChat,
+		sseHeartbeat: defaultSSEHeartbeatInterval,
 	}
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) Close() {
+	if s.runMgr != nil {
+		s.runMgr.Close()
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -129,6 +143,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.requireAuth(s.handleUpdateSession))
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.requireAuth(s.handleDeleteSession))
 	s.mux.HandleFunc("POST /api/sessions/{id}/chat", s.requireAuth(s.handleSessionChat))
+	s.mux.HandleFunc("GET /api/sessions/{id}/stream", s.requireAuth(s.handleSessionStream))
+	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.requireAuth(s.handleSessionCancel))
 	s.mux.HandleFunc("POST /api/sessions/{id}/permission", s.requireAuth(s.handleSessionPermission))
 
 	// WebSocket terminal (validates either single-use ticket or session cookie)
@@ -412,26 +428,27 @@ func (s *Server) handleAgyModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAgyInstall(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := prepareSSE(w)
+	sw, ok := newSSEWriter(w, r.Context(), s.sseHeartbeat)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
+	defer sw.Close()
 
 	err := s.agyMgr.InstallOrUpgrade(r.Context(), func(line string) {
-		sendSSE(w, flusher, "log", map[string]string{"line": line})
+		_ = sw.Send("log", map[string]string{"line": line})
 	})
 
 	status := s.agyMgr.GetStatus(r.Context())
 	if err != nil {
-		sendSSE(w, flusher, "done", map[string]any{
+		_ = sw.Send("done", map[string]any{
 			"ok":     false,
 			"error":  err.Error(),
 			"status": status,
 		})
 		return
 	}
-	sendSSE(w, flusher, "done", map[string]any{
+	_ = sw.Send("done", map[string]any{
 		"ok":     true,
 		"status": status,
 	})
@@ -448,8 +465,17 @@ func (s *Server) handleFSBrowse(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+type sessionDetailResponse struct {
+	*session.Session
+	ActiveRun *ChatRunSnapshot `json:"active_run,omitempty"`
+}
+
 func (s *Server) handleListSessions(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": s.sessStore.List()})
+	list := s.sessStore.List()
+	for i := range list {
+		list[i].Running = s.runMgr.IsRunning(list[i].ID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -496,7 +522,10 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, sess)
+	writeJSON(w, http.StatusOK, sessionDetailResponse{
+		Session:   sess,
+		ActiveRun: s.runMgr.Snapshot(id),
+	})
 }
 
 func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
@@ -542,11 +571,15 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, sess)
+	writeJSON(w, http.StatusOK, sessionDetailResponse{
+		Session:   sess,
+		ActiveRun: s.runMgr.Snapshot(id),
+	})
 }
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	s.runMgr.Cancel(id)
 	s.agyMgr.CloseSession(id)
 	if err := s.sessStore.Delete(id); err != nil {
 		if errors.Is(err, session.ErrNotFound) {
@@ -590,6 +623,23 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reserve an active run before mutating the session so concurrent requests
+	// fail fast with 409 without appending duplicate user messages.
+	run, err := s.runMgr.Reserve(id, sess.ConversationID)
+	if err != nil {
+		if errors.Is(err, ErrRunAlreadyActive) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	abortUnstartedRun := func(status, errMsg string) {
+		run.Cancel()
+		run.finish(status, "", nil, errMsg)
+		s.runMgr.Release(id, run)
+	}
+
 	// Update session settings if overridden on this turn, and auto-title on first message
 	sess, err = s.sessStore.Update(id, func(cur *session.Session) {
 		if body.Workspace != "" {
@@ -616,6 +666,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if err != nil {
+		abortUnstartedRun("error", err.Error())
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -626,6 +677,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		Content:     prompt,
 		Attachments: body.Attachments,
 	}); err != nil {
+		abortUnstartedRun("error", err.Error())
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -664,13 +716,17 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	flusher, ok := prepareSSE(w)
+	sw, ok := newSSEWriter(w, r.Context(), s.sseHeartbeat)
 	if !ok {
+		abortUnstartedRun("error", "streaming unsupported")
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
+	defer sw.Close()
 
-	result, runErr := s.agyMgr.RunChat(r.Context(), agy.ChatRequest{
+	// Subscribe before starting the background goroutine so no initial events are missed.
+	snap, sub := run.subscribe()
+	go s.executeChatRun(run, agy.ChatRequest{
 		SessionID:      sess.ID,
 		Prompt:         effectivePrompt,
 		ConversationID: sess.ConversationID,
@@ -679,29 +735,145 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		Model:          sess.Model,
 		Effort:         sess.Effort,
 		PermissionMode: sess.PermissionMode,
-	}, func(ev agy.ChatEvent) {
-		sendSSE(w, flusher, ev.Type, ev)
 	})
 
+	s.streamRunToSSE(sw, r.Context(), run, snap, sub)
+}
+
+func (s *Server) executeChatRun(run *chatRun, req agy.ChatRequest) {
+	defer s.runMgr.Release(run.sessionID, run)
+
+	result, runErr := s.chatRunner(run.ctx, req, run.onEvent)
 	if runErr != nil && result == nil {
 		errMsg := runErr.Error()
-		_, _ = s.sessStore.AppendMessage(id, session.Message{
+		status := "error"
+		if errors.Is(runErr, context.Canceled) {
+			status = "cancelled"
+			errMsg = "已停止生成"
+		}
+		_, _ = s.sessStore.AppendMessage(run.sessionID, session.Message{
 			Role:  "assistant",
 			Error: errMsg,
 		})
-		sendSSE(w, flusher, "error", agy.ChatEvent{Type: "error", Error: errMsg})
-		sendSSE(w, flusher, "done", agy.ChatEvent{Type: "done"})
+		run.finish(status, "", nil, errMsg)
 		return
 	}
 
 	if result != nil {
-		_, _ = s.sessStore.Update(id, func(cur *session.Session) {
-			if result.ConversationID != "" {
+		if errors.Is(runErr, context.Canceled) && result.Message.Error == "" {
+			result.Message.Error = "已停止生成"
+		}
+		if result.ConversationID != "" {
+			_, _ = s.sessStore.Update(run.sessionID, func(cur *session.Session) {
 				cur.ConversationID = result.ConversationID
-			}
-		})
-		_, _ = s.sessStore.AppendMessage(id, result.Message)
+			})
+		}
+		_, _ = s.sessStore.AppendMessage(run.sessionID, result.Message)
+
+		status := "done"
+		if errors.Is(runErr, context.Canceled) {
+			status = "cancelled"
+		} else if result.Message.Error != "" {
+			status = "error"
+		}
+		run.finish(status, result.ConversationID, result.Message.Usage, result.Message.Error)
+		return
 	}
+
+	run.finish("done", "", nil, "")
+}
+
+func (s *Server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.sessStore.Get(id); err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	sw, ok := newSSEWriter(w, r.Context(), s.sseHeartbeat)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	defer sw.Close()
+
+	run := s.runMgr.Get(id)
+	if run == nil {
+		_ = sw.Send("done", runStreamEvent{Type: "done"})
+		return
+	}
+
+	snap, sub := run.subscribe()
+	s.streamRunToSSE(sw, r.Context(), run, snap, sub)
+}
+
+func (s *Server) streamRunToSSE(
+	sw *sseWriter,
+	reqCtx context.Context,
+	run *chatRun,
+	snap ChatRunSnapshot,
+	sub *runSubscriber,
+) {
+	if sub != nil {
+		defer run.unsubscribe(sub)
+	}
+
+	if err := sw.Send("snapshot", runStreamEvent{
+		Type:     "snapshot",
+		RunID:    snap.RunID,
+		Seq:      snap.Seq,
+		Snapshot: &snap,
+	}); err != nil {
+		return
+	}
+
+	if sub == nil {
+		_ = sw.Send("done", runStreamEvent{
+			Type:           "done",
+			RunID:          snap.RunID,
+			Seq:            snap.Seq,
+			ConversationID: snap.ConversationID,
+			Usage:          snap.Usage,
+			Error:          snap.Error,
+		})
+		return
+	}
+
+	for {
+		select {
+		case <-reqCtx.Done():
+			// Detach listener only; keep the background chat run alive.
+			return
+		case ev, ok := <-sub.ch:
+			if !ok {
+				return
+			}
+			if err := sw.Send(ev.Type, ev); err != nil {
+				return
+			}
+			if ev.Type == "done" {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) handleSessionCancel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.sessStore.Get(id); err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cancelled := s.runMgr.Cancel(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": cancelled})
 }
 
 func (s *Server) handleSessionPermission(w http.ResponseWriter, r *http.Request) {
@@ -762,29 +934,6 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	if err := s.agyMgr.ServePTY(conn, opts); err != nil {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte("\r\n\x1b[31m"+err.Error()+"\x1b[0m\r\n"))
 	}
-}
-
-func prepareSSE(w http.ResponseWriter) (http.Flusher, bool) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		return nil, false
-	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
-	return flusher, true
-}
-
-func sendSSE(w http.ResponseWriter, flusher http.Flusher, event string, payload any) {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
-	flusher.Flush()
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {

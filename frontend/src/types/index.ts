@@ -279,8 +279,25 @@ export interface SessionSummary {
   effort?: string;
   permission_mode?: string;
   message_count: number;
+  running?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface ChatRunSnapshot {
+  run_id: string;
+  session_id: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  conversation_id?: string;
+  content: string;
+  thinking?: string;
+  tool_calls?: ToolCall[];
+  pending_permissions?: PermissionRequest[];
+  usage?: TokenUsage;
+  error?: string;
+  started_at: string;
+  finished_at?: string;
+  seq: number;
 }
 
 export interface ChatSession {
@@ -294,6 +311,7 @@ export interface ChatSession {
   effort?: string;
   permission_mode?: string;
   messages: ChatMessage[];
+  active_run?: ChatRunSnapshot | null;
   created_at: string;
   updated_at: string;
 }
@@ -316,6 +334,7 @@ export interface PermissionRequest {
 
 export interface ChatSSEEvent {
   type:
+    | 'snapshot'
     | 'meta'
     | 'thinking'
     | 'text'
@@ -326,12 +345,15 @@ export interface ChatSSEEvent {
     | 'usage'
     | 'error'
     | 'done';
+  run_id?: string;
+  seq?: number;
   conversation_id?: string;
   delta?: string;
   tool_call?: ToolCall;
   permission_request?: PermissionRequest;
   usage?: TokenUsage;
   error?: string;
+  snapshot?: ChatRunSnapshot;
 }
 
 export interface TerminalLaunchRequest {

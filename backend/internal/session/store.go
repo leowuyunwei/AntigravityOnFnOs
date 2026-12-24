@@ -76,6 +76,7 @@ type Summary struct {
 	Effort         string    `json:"effort,omitempty"`
 	PermissionMode string    `json:"permission_mode,omitempty"`
 	MessageCount   int       `json:"message_count"`
+	Running        bool      `json:"running,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }

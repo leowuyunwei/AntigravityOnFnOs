@@ -1272,13 +1272,19 @@ func (m *Manager) runACPTurn(
 	w.syncTurnOptions(ctx, req, cfg.AllowDangerousSkip)
 
 	// Watch for turn cancellation and send ACP session/cancel notification cleanly.
+	var cancelOnce sync.Once
+	sendCancel := func() {
+		cancelOnce.Do(func() {
+			_ = w.notify("session/cancel", map[string]any{
+				"sessionId": w.acpSessionID,
+			})
+		})
+	}
 	promptDone := make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = w.notify("session/cancel", map[string]any{
-				"sessionId": w.acpSessionID,
-			})
+			sendCancel()
 		case <-promptDone:
 		}
 	}()
@@ -1300,6 +1306,7 @@ func (m *Manager) runACPTurn(
 	turn.mu.Unlock()
 
 	if ctx.Err() != nil {
+		sendCancel()
 		if res.Message.Error == "" {
 			res.Message.Error = "已停止生成"
 		}

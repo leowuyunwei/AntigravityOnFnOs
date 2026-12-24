@@ -133,6 +133,21 @@ export default function App() {
     }
   }, []);
 
+  // Re-sync the active session and running indicators when returning to the Chat tab.
+  useEffect(() => {
+    if (!auth?.authenticated || activeTab !== 'chat') return;
+    void refreshSessionsList();
+    if (activeSession?.id) {
+      const sid = activeSession.id;
+      api
+        .getSession(sid)
+        .then((fresh) => {
+          setActiveSession((cur) => (cur?.id === sid ? fresh : cur));
+        })
+        .catch(() => {});
+    }
+  }, [auth?.authenticated, activeTab, activeSession?.id, refreshSessionsList]);
+
   const handleSelectSession = async (id: string) => {
     try {
       const sess = await api.getSession(id);

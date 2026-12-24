@@ -24,12 +24,14 @@ import {
   Zap,
   Slash,
 } from 'lucide-react';
-import { api, apiUrl, streamSessionChat } from '../api/client';
+import { api, apiUrl, HTTPError, streamSessionChat, subscribeSessionStream } from '../api/client';
 import type {
   AgyStatus,
   AppSettings,
   Attachment,
   ChatMessage,
+  ChatRunSnapshot,
+  ChatSSEEvent,
   ChatSession,
   ModelOption,
   PermissionRequest,
@@ -227,6 +229,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [draftMsg, setDraftMsg] = useState<ChatMessage | null>(null);
   const [pickerMode, setPickerMode] = useState<'workspace' | 'extra' | null>(null);
   const [openMenu, setOpenMenu] = useState<'plus' | 'model' | 'perm' | null>(null);
@@ -247,11 +251,240 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [submittingPermId, setSubmittingPermId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const streamTokenRef = useRef(0);
+  const attachedRunRef = useRef<{ sessionId: string; runId?: string } | null>(null);
+  const userStoppedRef = useRef(false);
+  const reconnectingRef = useRef(false);
+  const wakeReconnectRef = useRef<(() => void) | null>(null);
+  const stopTimerRef = useRef<number | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerAreaRef = useRef<HTMLDivElement | null>(null);
   const slashPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const setReconnectingState = (val: boolean) => {
+    reconnectingRef.current = val;
+    setReconnecting(val);
+  };
+
+  const clearStopTimer = () => {
+    if (stopTimerRef.current !== null) {
+      window.clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
+  };
+
+  const hydrateFromSnapshot = (snap: ChatRunSnapshot, target: ChatMessage) => {
+    target.content = snap.content || '';
+    target.thinking = snap.thinking || '';
+    target.tool_calls = snap.tool_calls ? snap.tool_calls.map((t) => ({ ...t })) : [];
+    target.usage = snap.usage ? { ...snap.usage } : undefined;
+    target.error = snap.error || undefined;
+    setDraftMsg({ ...target });
+    setPendingPerms(
+      snap.pending_permissions
+        ? snap.pending_permissions.map((p) => ({
+            ...p,
+            options: p.options ? p.options.map((o) => ({ ...o })) : [],
+          }))
+        : []
+    );
+  };
+
+  const applySSEEvent = (ev: ChatSSEEvent, target: ChatMessage) => {
+    if (ev.type === 'snapshot' && ev.snapshot) {
+      hydrateFromSnapshot(ev.snapshot, target);
+      return;
+    }
+    if (ev.type === 'thinking' && ev.delta) {
+      target.thinking = (target.thinking || '') + ev.delta;
+      setDraftMsg({ ...target });
+    } else if (ev.type === 'text' && ev.delta) {
+      target.content += ev.delta;
+      setDraftMsg({ ...target });
+    } else if ((ev.type === 'tool_call' || ev.type === 'tool_result') && ev.tool_call) {
+      const list = [...(target.tool_calls || [])];
+      const idx = list.findIndex((t) => t.id === ev.tool_call!.id);
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], ...ev.tool_call };
+      } else {
+        list.push(ev.tool_call);
+      }
+      target.tool_calls = list;
+      setDraftMsg({ ...target });
+    } else if (ev.type === 'permission_request' && ev.permission_request) {
+      const req = ev.permission_request;
+      setPendingPerms((prev) =>
+        prev.some((p) => p.request_id === req.request_id) ? prev : [...prev, req]
+      );
+    } else if (ev.type === 'permission_resolved' && ev.permission_request) {
+      const rid = ev.permission_request.request_id;
+      setPendingPerms((prev) => prev.filter((p) => p.request_id !== rid));
+    } else if (ev.type === 'usage' && ev.usage) {
+      target.usage = ev.usage;
+      setDraftMsg({ ...target });
+    } else if (ev.type === 'error' && ev.error) {
+      target.error = ev.error;
+      setDraftMsg({ ...target });
+    }
+  };
+
+  const waitForReconnect = (delayMs: number, signal: AbortSignal): Promise<void> => {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+
+      let timer: number | null = null;
+      let settled = false;
+
+      const cleanup = () => {
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        document.removeEventListener('visibilitychange', onVisible);
+        window.removeEventListener('online', onWake);
+        signal.removeEventListener('abort', onAbort);
+        if (wakeReconnectRef.current === onWake) {
+          wakeReconnectRef.current = null;
+        }
+      };
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+
+      const onWake = () => finish();
+
+      const onVisible = () => {
+        if (document.visibilityState === 'visible') {
+          finish();
+        }
+      };
+
+      wakeReconnectRef.current = onWake;
+      signal.addEventListener('abort', onAbort, { once: true });
+      document.addEventListener('visibilitychange', onVisible);
+      window.addEventListener('online', onWake);
+
+      // Pause backoff timer while the mobile WebView or tab is hidden so
+      // backgrounding does not exhaust reconnect attempts.
+      if (document.visibilityState !== 'hidden') {
+        timer = window.setTimeout(finish, delayMs);
+      }
+    });
+  };
+
+  const finalizeStream = async (sessionId: string, token: number) => {
+    clearStopTimer();
+    if (streamTokenRef.current !== token) return;
+    abortRef.current = null;
+    attachedRunRef.current = null;
+    userStoppedRef.current = false;
+    setReconnectingState(false);
+    setStopping(false);
+    setStreaming(false);
+    setDraftMsg(null);
+    setPendingPerms([]);
+    setSubmittingPermId(null);
+    try {
+      const fresh = await api.getSession(sessionId);
+      if (streamTokenRef.current === token) {
+        onSessionUpdated(fresh);
+      }
+    } catch {
+      // ignore
+    }
+    if (streamTokenRef.current === token) {
+      onRefreshStatus();
+    }
+  };
+
+  const runReconnectLoop = async (
+    sessionId: string,
+    token: number,
+    liveAssistant: ChatMessage,
+    controller: AbortController,
+    initialConnect = false
+  ) => {
+    const backoffMs = [800, 1500, 3000, 5000];
+    const maxConsecutiveErrors = 60;
+    let attempt = 0;
+    let firstAttempt = initialConnect;
+
+    while (!controller.signal.aborted && streamTokenRef.current === token) {
+      if (!firstAttempt) {
+        setReconnectingState(true);
+        const delay = backoffMs[Math.min(attempt, backoffMs.length - 1)];
+        try {
+          await waitForReconnect(delay, controller.signal);
+        } catch {
+          return;
+        }
+        if (controller.signal.aborted || streamTokenRef.current !== token) {
+          return;
+        }
+      }
+      firstAttempt = false;
+
+      let receivedDone = false;
+      try {
+        await subscribeSessionStream(
+          sessionId,
+          (ev) => {
+            if (streamTokenRef.current !== token) return;
+            attempt = 0;
+            if (reconnectingRef.current) {
+              setReconnectingState(false);
+            }
+            if (ev.type === 'snapshot' && ev.run_id) {
+              attachedRunRef.current = { sessionId, runId: ev.run_id };
+            }
+            if (ev.type === 'done') {
+              receivedDone = true;
+            }
+            applySSEEvent(ev, liveAssistant);
+          },
+          controller.signal
+        );
+        if (receivedDone) {
+          return;
+        }
+        // Stream reached EOF without a terminal done event; reconnect.
+        attempt += 1;
+      } catch (err) {
+        if (
+          (err as Error).name === 'AbortError' ||
+          controller.signal.aborted ||
+          streamTokenRef.current !== token
+        ) {
+          return;
+        }
+        if (err instanceof HTTPError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+          setUploadError(err.message);
+          return;
+        }
+        attempt += 1;
+        if (attempt >= maxConsecutiveErrors) {
+          setUploadError(err instanceof Error ? err.message : '流式连接已断开，请刷新页面查看最新结果');
+          return;
+        }
+      }
+    }
+  };
 
   useEffect(() => {
     if (!openMenu) return;
@@ -285,14 +518,86 @@ export const ChatView: React.FC<ChatViewProps> = ({
     pendingPerms.length,
   ]);
 
-  // Clear pending attachments & permissions when switching sessions
+  // Clear session-scoped UI state & detach any previous SSE listener (never cancels backend run)
   useEffect(() => {
+    const ownedByCurrent =
+      session?.id && attachedRunRef.current && attachedRunRef.current.sessionId === session.id;
+    if (!ownedByCurrent) {
+      streamTokenRef.current += 1;
+      clearStopTimer();
+      abortRef.current?.abort();
+      abortRef.current = null;
+      attachedRunRef.current = null;
+      userStoppedRef.current = false;
+      setReconnectingState(false);
+      setStopping(false);
+      setStreaming(false);
+      setDraftMsg(null);
+      setPendingPerms([]);
+      setSubmittingPermId(null);
+    }
     setPendingAttachments([]);
     setUploadError(null);
-    setPendingPerms([]);
-    setSubmittingPermId(null);
     setOpenMenu(null);
   }, [session?.id]);
+
+  // Auto-attach to an in-flight background run after page refresh or session switch.
+  useEffect(() => {
+    const activeRun = session?.active_run;
+    if (!session?.id || !activeRun || activeRun.status !== 'running') {
+      return;
+    }
+    if (
+      attachedRunRef.current &&
+      attachedRunRef.current.sessionId === session.id &&
+      (attachedRunRef.current.runId === activeRun.run_id || !attachedRunRef.current.runId)
+    ) {
+      return;
+    }
+    if (abortRef.current && attachedRunRef.current?.sessionId === session.id) {
+      return;
+    }
+
+    const token = streamTokenRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    attachedRunRef.current = { sessionId: session.id, runId: activeRun.run_id };
+    userStoppedRef.current = false;
+    setStopping(false);
+    setReconnectingState(false);
+    setStreaming(true);
+
+    const liveAssistant: ChatMessage = {
+      id: `stream-${activeRun.run_id}`,
+      role: 'assistant',
+      content: '',
+      thinking: '',
+      tool_calls: [],
+      created_at: activeRun.started_at || new Date().toISOString(),
+    };
+    hydrateFromSnapshot(activeRun, liveAssistant);
+
+    void (async () => {
+      try {
+        await runReconnectLoop(session.id, token, liveAssistant, controller, true);
+      } finally {
+        if (streamTokenRef.current === token && !controller.signal.aborted) {
+          await finalizeStream(session.id, token);
+        }
+      }
+    })();
+  }, [session?.id, session?.active_run?.run_id, session?.active_run?.status]);
+
+  // Detach SSE listener on unmount without cancelling background tasks.
+  useEffect(() => {
+    return () => {
+      streamTokenRef.current += 1;
+      clearStopTimer();
+      abortRef.current?.abort();
+      abortRef.current = null;
+      attachedRunRef.current = null;
+    };
+  }, []);
 
   const handlePermissionDecision = async (
     req: PermissionRequest,
@@ -519,6 +824,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setPendingAttachments([]);
       setUploadError(null);
     }
+    const token = ++streamTokenRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    attachedRunRef.current = { sessionId: active.id };
+    userStoppedRef.current = false;
+    clearStopTimer();
+    setReconnectingState(false);
+    setStopping(false);
     setStreaming(true);
 
     const optimisticUser: ChatMessage = {
@@ -544,8 +857,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     setDraftMsg({ ...liveAssistant });
 
-    const controller = new AbortController();
-    abortRef.current = controller;
+    let receivedDone = false;
+    let receivedAnyEvent = false;
+    let shouldFinalize = true;
 
     try {
       await streamSessionChat(
@@ -560,63 +874,98 @@ export const ChatView: React.FC<ChatViewProps> = ({
           attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
         },
         (ev) => {
-          if (ev.type === 'thinking' && ev.delta) {
-            liveAssistant.thinking = (liveAssistant.thinking || '') + ev.delta;
-            setDraftMsg({ ...liveAssistant });
-          } else if (ev.type === 'text' && ev.delta) {
-            liveAssistant.content += ev.delta;
-            setDraftMsg({ ...liveAssistant });
-          } else if ((ev.type === 'tool_call' || ev.type === 'tool_result') && ev.tool_call) {
-            const list = [...(liveAssistant.tool_calls || [])];
-            const idx = list.findIndex((t) => t.id === ev.tool_call!.id);
-            if (idx >= 0) {
-              list[idx] = { ...list[idx], ...ev.tool_call };
-            } else {
-              list.push(ev.tool_call);
-            }
-            liveAssistant.tool_calls = list;
-            setDraftMsg({ ...liveAssistant });
-          } else if (ev.type === 'permission_request' && ev.permission_request) {
-            const req = ev.permission_request;
-            setPendingPerms((prev) =>
-              prev.some((p) => p.request_id === req.request_id) ? prev : [...prev, req]
-            );
-          } else if (ev.type === 'permission_resolved' && ev.permission_request) {
-            const rid = ev.permission_request.request_id;
-            setPendingPerms((prev) => prev.filter((p) => p.request_id !== rid));
-          } else if (ev.type === 'usage' && ev.usage) {
-            liveAssistant.usage = ev.usage;
-            setDraftMsg({ ...liveAssistant });
-          } else if (ev.type === 'error' && ev.error) {
-            liveAssistant.error = ev.error;
-            setDraftMsg({ ...liveAssistant });
+          if (streamTokenRef.current !== token) return;
+          receivedAnyEvent = true;
+          if (ev.type === 'snapshot' && ev.run_id) {
+            attachedRunRef.current = { sessionId: active.id, runId: ev.run_id };
           }
+          if (ev.type === 'done') {
+            receivedDone = true;
+          }
+          applySSEEvent(ev, liveAssistant);
         },
         controller.signal
       );
+
+      // Stream ended cleanly without a terminal done event (e.g. FN Connect timeout).
+      if (!receivedDone && !userStoppedRef.current && streamTokenRef.current === token && !controller.signal.aborted) {
+        await runReconnectLoop(active.id, token, liveAssistant, controller, false);
+      }
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
-        liveAssistant.error = err instanceof Error ? err.message : '请求失败';
-        setDraftMsg({ ...liveAssistant });
+      if ((err as Error).name === 'AbortError' || controller.signal.aborted || streamTokenRef.current !== token) {
+        shouldFinalize = false;
+        return;
+      }
+      if (err instanceof HTTPError) {
+        if (err.status === 409) {
+          // Another tab/device already has an active run; finalizing fetches active_run so we auto-attach.
+          return;
+        }
+        setUploadError(err.message);
+        return;
+      }
+
+      if (!userStoppedRef.current) {
+        if (!receivedAnyEvent) {
+          try {
+            const fresh = await api.getSession(active.id);
+            if (streamTokenRef.current !== token) {
+              shouldFinalize = false;
+              return;
+            }
+            if (fresh.active_run?.status === 'running') {
+              hydrateFromSnapshot(fresh.active_run, liveAssistant);
+              attachedRunRef.current = { sessionId: active.id, runId: fresh.active_run.run_id };
+              await runReconnectLoop(active.id, token, liveAssistant, controller, false);
+              return;
+            }
+            if (fresh.messages.length >= updatedLocal.messages.length + 1) {
+              return;
+            }
+          } catch {
+            // Fall through to show original network error
+          }
+          setUploadError(err instanceof Error ? err.message : '请求失败，请检查网络连接');
+          return;
+        }
+        await runReconnectLoop(active.id, token, liveAssistant, controller, false);
       }
     } finally {
-      abortRef.current = null;
-      setStreaming(false);
-      setDraftMsg(null);
-      setPendingPerms([]);
-      setSubmittingPermId(null);
-      try {
-        const fresh = await api.getSession(active.id);
-        onSessionUpdated(fresh);
-      } catch {
-        // ignore
+      if (shouldFinalize && streamTokenRef.current === token) {
+        await finalizeStream(active.id, token);
       }
-      onRefreshStatus();
     }
   };
 
-  const handleStop = () => {
-    abortRef.current?.abort();
+  const handleStop = async () => {
+    if (!session?.id || stopping) return;
+    const sessionId = session.id;
+    const token = streamTokenRef.current;
+    userStoppedRef.current = true;
+    setStopping(true);
+    clearStopTimer();
+
+    try {
+      const res = await api.cancelSession(sessionId);
+      if (streamTokenRef.current !== token) return;
+      if (reconnectingRef.current || !res.cancelled) {
+        abortRef.current?.abort();
+        await finalizeStream(sessionId, token);
+        return;
+      }
+      // Give the live SSE stream a short window to receive final done; otherwise force refresh.
+      stopTimerRef.current = window.setTimeout(() => {
+        if (streamTokenRef.current === token) {
+          abortRef.current?.abort();
+          void finalizeStream(sessionId, token);
+        }
+      }, 2500);
+    } catch {
+      if (streamTokenRef.current === token) {
+        setStopping(false);
+        userStoppedRef.current = false;
+      }
+    }
   };
 
   const workspace = session?.workspace || settings?.default_workspace || '/vol1';
@@ -990,6 +1339,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
               className="shrink-0 opacity-70 hover:opacity-100"
             >
               <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Reconnecting notice banner (background run stays alive) */}
+      {streaming && reconnecting && (
+        <div className="shrink-0 px-3 pb-1.5 sm:px-4">
+          <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <div className="flex min-w-0 items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              <span className="truncate">网络暂时中断，后台任务仍在运行，正在自动重连...</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => wakeReconnectRef.current?.()}
+              className="shrink-0 rounded-lg bg-amber-200/70 px-2.5 py-0.5 font-medium text-amber-900 transition hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+            >
+              立即重连
             </button>
           </div>
         </div>
@@ -1501,12 +1869,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {streaming ? (
                   <button
                     type="button"
+                    disabled={stopping}
                     onClick={handleStop}
-                    title="停止生成"
-                    aria-label="停止生成"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-rose-600 text-white shadow-xs transition hover:bg-rose-500 active:scale-95"
+                    title={stopping ? '正在停止...' : '停止生成'}
+                    aria-label={stopping ? '正在停止...' : '停止生成'}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-rose-600 text-white shadow-xs transition hover:bg-rose-500 active:scale-95 disabled:opacity-60"
                   >
-                    <Square className="h-3.5 w-3.5 fill-current" />
+                    {stopping ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    )}
                   </button>
                 ) : (
                   <button
