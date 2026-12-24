@@ -244,7 +244,15 @@ export default function App() {
         initialized={auth.initialized}
         theme={theme}
         onToggleTheme={toggleTheme}
-        onAuthenticated={() => setAuth({ initialized: true, authenticated: true })}
+        onAuthenticated={() => {
+          setAuth((prev) => ({
+            initialized: true,
+            authenticated: true,
+            auth_disabled: prev?.auth_disabled,
+            user: prev?.user,
+          }));
+          void loadAuth();
+        }}
       />
     );
   }
@@ -316,6 +324,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
         authDisabled={Boolean(settings?.auth_disabled ?? auth.auth_disabled)}
+        currentUser={auth.user ?? null}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />

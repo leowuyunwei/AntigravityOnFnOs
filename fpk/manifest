@@ -1,5 +1,5 @@
 appname=antigravity-cli
-version=0.1.25
+version=0.1.26
 display_name=Antigravity
 desc=Google Antigravity CLI 原生飞牛 NAS 工作台，集 Web 图形化对话、内置终端与 QQ / 微信 / Telegram 远程通道于一体
 platform=x86

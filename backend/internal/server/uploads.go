@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -46,6 +47,16 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	sessionID := sanitizeSegment(r.FormValue("session_id"))
 	if sessionID == "" || sessionID == "file" {
 		sessionID = "shared"
+	}
+	if sessionID != "shared" {
+		if _, _, err := s.getAccessibleSession(r, sessionID); err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "会话不存在")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 
 	file, header, err := r.FormFile("file")
@@ -124,6 +135,16 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
 	sessionID := sanitizeSegment(r.PathValue("sessionId"))
 	filename := sanitizeSegment(r.PathValue("filename"))
+	if sessionID != "shared" {
+		if _, _, err := s.getAccessibleSession(r, sessionID); err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "文件不存在")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	fullPath := filepath.Join(s.uploadsBaseDir(), sessionID, filename)
 
 	// Ensure path stays strictly inside uploadsBaseDir

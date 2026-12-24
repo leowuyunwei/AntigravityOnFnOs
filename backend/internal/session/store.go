@@ -53,6 +53,8 @@ type Session struct {
 	ID             string    `json:"id"`
 	Title          string    `json:"title"`
 	Channel        string    `json:"channel,omitempty"`
+	OwnerID        string    `json:"owner_id,omitempty"`
+	OwnerUsername  string    `json:"owner_username,omitempty"`
 	ConversationID string    `json:"conversation_id,omitempty"`
 	Workspace      string    `json:"workspace"`
 	ExtraDirs      []string  `json:"extra_dirs,omitempty"`
@@ -69,6 +71,8 @@ type Summary struct {
 	ID             string    `json:"id"`
 	Title          string    `json:"title"`
 	Channel        string    `json:"channel,omitempty"`
+	OwnerID        string    `json:"owner_id,omitempty"`
+	OwnerUsername  string    `json:"owner_username,omitempty"`
 	ConversationID string    `json:"conversation_id,omitempty"`
 	Workspace      string    `json:"workspace"`
 	ExtraDirs      []string  `json:"extra_dirs,omitempty"`
@@ -99,15 +103,24 @@ func NewStore(filePath string) (*Store, error) {
 }
 
 func (s *Store) List() []Summary {
+	return s.ListFiltered(nil)
+}
+
+func (s *Store) ListFiltered(include func(*Session) bool) []Summary {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	list := make([]Summary, 0, len(s.sessions))
 	for _, sess := range s.sessions {
+		if include != nil && !include(sess) {
+			continue
+		}
 		list = append(list, Summary{
 			ID:             sess.ID,
 			Title:          sess.Title,
 			Channel:        sess.Channel,
+			OwnerID:        sess.OwnerID,
+			OwnerUsername:  sess.OwnerUsername,
 			ConversationID: sess.ConversationID,
 			Workspace:      sess.Workspace,
 			ExtraDirs:      append([]string(nil), sess.ExtraDirs...),
@@ -136,6 +149,10 @@ func (s *Store) Get(id string) (*Session, error) {
 }
 
 func (s *Store) Create(title, workspace string, extraDirs []string, model, effort, permMode string) (*Session, error) {
+	return s.CreateWithOwner("", "", title, workspace, extraDirs, model, effort, permMode)
+}
+
+func (s *Store) CreateWithOwner(ownerID, ownerUsername, title, workspace string, extraDirs []string, model, effort, permMode string) (*Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -146,6 +163,8 @@ func (s *Store) Create(title, workspace string, extraDirs []string, model, effor
 	sess := &Session{
 		ID:             newID(),
 		Title:          title,
+		OwnerID:        ownerID,
+		OwnerUsername:  ownerUsername,
 		Workspace:      workspace,
 		ExtraDirs:      append([]string(nil), extraDirs...),
 		Model:          model,

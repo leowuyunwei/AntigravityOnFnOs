@@ -72,6 +72,11 @@ func main() {
 	}
 	tgMgr.StartBackground()
 	srv := server.New(cfgStore, authMgr, agyMgr, sessStore, qqMgr, wechatMgr, tgMgr, *gatewayPrefix)
+	sock := strings.TrimSpace(*socketPath)
+	trustGateway := sock != "" ||
+		strings.EqualFold(os.Getenv("AGY_TRUST_GATEWAY_HEADERS"), "true") ||
+		os.Getenv("AGY_TRUST_GATEWAY_HEADERS") == "1"
+	srv.SetTrustGatewayHeaders(trustGateway)
 
 	httpServer := &http.Server{
 		Handler:           srv,
@@ -79,7 +84,6 @@ func main() {
 	}
 
 	var ln net.Listener
-	sock := strings.TrimSpace(*socketPath)
 	if sock != "" {
 		if info, err := os.Lstat(sock); err == nil {
 			if info.Mode()&os.ModeSocket == 0 {

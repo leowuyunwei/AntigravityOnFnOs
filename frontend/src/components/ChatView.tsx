@@ -465,6 +465,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         }
         // Stream reached EOF without a terminal done event; reconnect.
         attempt += 1;
+        if (attempt >= maxConsecutiveErrors) {
+          setUploadError('流式连接持续异常中断，请刷新页面查看最新结果');
+          return;
+        }
       } catch (err) {
         if (
           (err as Error).name === 'AbortError' ||

@@ -3,10 +3,19 @@ export type ThemeMode = 'light' | 'dark';
 
 export type PermissionMode = 'default' | 'accept-edits' | 'plan' | 'bypass';
 
+export interface CurrentUser {
+  id: string;
+  uid?: string;
+  username?: string;
+  is_admin: boolean;
+  from_gateway: boolean;
+}
+
 export interface AuthStatus {
   initialized: boolean;
   authenticated: boolean;
   auth_disabled?: boolean;
+  user?: CurrentUser;
 }
 
 export interface ModelOption {
@@ -272,6 +281,8 @@ export interface SessionSummary {
   id: string;
   title: string;
   channel?: string;
+  owner_id?: string;
+  owner_username?: string;
   conversation_id?: string;
   workspace: string;
   extra_dirs?: string[];
@@ -304,6 +315,8 @@ export interface ChatSession {
   id: string;
   title: string;
   channel?: string;
+  owner_id?: string;
+  owner_username?: string;
   conversation_id?: string;
   workspace: string;
   extra_dirs?: string[];

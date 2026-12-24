@@ -34,9 +34,10 @@ type Server struct {
 	gatewayPrefix string
 	upgrader      websocket.Upgrader
 	mux           *http.ServeMux
-	runMgr        *chatRunManager
-	chatRunner    chatRunnerFunc
-	sseHeartbeat  time.Duration
+	runMgr              *chatRunManager
+	chatRunner          chatRunnerFunc
+	sseHeartbeat        time.Duration
+	trustGatewayHeaders bool
 }
 
 func New(
@@ -174,6 +175,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"initialized":   s.authMgr.IsInitialized(),
 		"authenticated": authenticated,
 		"auth_disabled": s.authMgr.IsAuthDisabled(),
+		"user":          s.currentUser(r),
 	})
 }
 
@@ -415,7 +417,18 @@ func (s *Server) handleTestProxy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAgyStatus(w http.ResponseWriter, r *http.Request) {
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
 	force := q == "1" || q == "true"
-	writeJSON(w, http.StatusOK, s.agyMgr.GetStatusWithRefresh(r.Context(), force))
+	st := s.agyMgr.GetStatusWithRefresh(r.Context(), force)
+	user := s.currentUser(r)
+	if user.FromGateway && len(st.WarmSessions) > 0 {
+		filtered := make([]string, 0, len(st.WarmSessions))
+		for _, sid := range st.WarmSessions {
+			if sess, err := s.sessStore.Get(sid); err == nil && canAccessSession(user, sess) {
+				filtered = append(filtered, sid)
+			}
+		}
+		st.WarmSessions = filtered
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleAgyModels(w http.ResponseWriter, r *http.Request) {
@@ -470,8 +483,11 @@ type sessionDetailResponse struct {
 	ActiveRun *ChatRunSnapshot `json:"active_run,omitempty"`
 }
 
-func (s *Server) handleListSessions(w http.ResponseWriter, _ *http.Request) {
-	list := s.sessStore.List()
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	user := s.currentUser(r)
+	list := s.sessStore.ListFiltered(func(sess *session.Session) bool {
+		return canAccessSession(user, sess)
+	})
 	for i := range list {
 		list[i].Running = s.runMgr.IsRunning(list[i].ID)
 	}
@@ -503,7 +519,8 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		body.PermissionMode = cfg.DefaultPermissionMode
 	}
 
-	sess, err := s.sessStore.Create(body.Title, body.Workspace, body.ExtraDirs, body.Model, body.Effort, body.PermissionMode)
+	user := s.currentUser(r)
+	sess, err := s.sessStore.CreateWithOwner(user.ID, user.Username, body.Title, body.Workspace, body.ExtraDirs, body.Model, body.Effort, body.PermissionMode)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -513,7 +530,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sess, err := s.sessStore.Get(id)
+	sess, _, err := s.getAccessibleSession(r, id)
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
@@ -530,6 +547,14 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if _, _, err := s.getAccessibleSession(r, id); err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	var body struct {
 		Title          *string   `json:"title"`
 		Workspace      *string   `json:"workspace"`
@@ -579,6 +604,14 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if _, _, err := s.getAccessibleSession(r, id); err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	s.runMgr.Cancel(id)
 	s.agyMgr.CloseSession(id)
 	if err := s.sessStore.Delete(id); err != nil {
@@ -594,7 +627,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sess, err := s.sessStore.Get(id)
+	sess, _, err := s.getAccessibleSession(r, id)
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
@@ -785,7 +818,7 @@ func (s *Server) executeChatRun(run *chatRun, req agy.ChatRequest) {
 
 func (s *Server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := s.sessStore.Get(id); err != nil {
+	if _, _, err := s.getAccessibleSession(r, id); err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
 			return
@@ -864,7 +897,7 @@ func (s *Server) streamRunToSSE(
 
 func (s *Server) handleSessionCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := s.sessStore.Get(id); err != nil {
+	if _, _, err := s.getAccessibleSession(r, id); err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
 			return
@@ -878,6 +911,14 @@ func (s *Server) handleSessionCancel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSessionPermission(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if _, _, err := s.getAccessibleSession(r, id); err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	var body struct {
 		RequestID string `json:"request_id"`
 		OptionID  string `json:"option_id"`

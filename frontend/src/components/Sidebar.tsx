@@ -13,8 +13,9 @@ import {
   Moon,
   X,
   Loader2,
+  User,
 } from 'lucide-react';
-import type { ActiveTab, AgyStatus, SessionSummary, ThemeMode } from '../types';
+import type { ActiveTab, AgyStatus, CurrentUser, SessionSummary, ThemeMode } from '../types';
 import { WeChatIcon, TelegramIcon } from './ChannelIcons';
 
 interface SidebarProps {
@@ -30,6 +31,7 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onLogout: () => void;
   authDisabled: boolean;
+  currentUser?: CurrentUser | null;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -62,6 +64,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
   onLogout,
   authDisabled,
+  currentUser,
   mobileOpen,
   onCloseMobile,
 }) => {
@@ -125,6 +128,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span>设置中心</span>
         </button>
       </nav>
+
+      {/* Current NAS user indicator (shown when accessed through fnOS unified gateway) */}
+      {currentUser?.from_gateway && (
+        <div className="px-3 pb-1 pt-2">
+          <div
+            title="当前仅显示此飞牛 NAS 账户下的历史会话"
+            className="flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300"
+          >
+            <User className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+            <span className="min-w-0 flex-1 truncate font-medium">
+              {currentUser.username || (currentUser.uid ? `UID ${currentUser.uid}` : currentUser.id)}
+            </span>
+            {currentUser.is_admin && (
+              <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                管理员
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Sessions list */}
       <div className="flex items-center justify-between border-t border-slate-200 px-4 pb-1.5 pt-3 dark:border-slate-800/80">
