@@ -18,6 +18,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Pencil,
   Pin,
   PinOff,
   RotateCcw,
@@ -254,6 +255,24 @@ function formatFileSize(bytes: number): string {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatMsgTime(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (sameDay) return `${hh}:${mm}`;
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${mo}-${day} ${hh}:${mm}`;
 }
 
 interface ChatViewProps {
@@ -927,6 +946,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     () => ({
       pre: ({ children }: React.ComponentPropsWithoutRef<'pre'>) => (
         <CodeBlock>{children}</CodeBlock>
+      ),
+      table: ({ children, ...props }: React.ComponentPropsWithoutRef<'table'>) => (
+        <div className="my-3 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700/80">
+          <table className="!my-0" {...props}>
+            {children}
+          </table>
+        </div>
       ),
       a: ({
         href,
@@ -1811,15 +1837,41 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     )}
                     {msg.content && <div className="whitespace-pre-wrap">{msg.content}</div>}
-                    {msg.content && (
-                      <div className="flex justify-end pt-0.5 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
-                        <CopyButton
-                          text={msg.content}
-                          label="复制"
-                          copiedLabel="已复制"
-                          title="复制消息"
-                          className="text-indigo-100/85 hover:bg-white/15 hover:text-white"
-                        />
+                    {(msg.content || msg.created_at) && (
+                      <div className="flex items-center justify-end gap-2 pt-0.5 text-[10px] text-indigo-100/75 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
+                        {msg.created_at && (
+                          <span className="mr-auto tabular-nums">{formatMsgTime(msg.created_at)}</span>
+                        )}
+                        {!streaming && msg.content && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInput(msg.content);
+                              setSlashDismissed(true);
+                              requestAnimationFrame(() => {
+                                const el = textareaRef.current;
+                                if (el) {
+                                  el.focus();
+                                  el.setSelectionRange(el.value.length, el.value.length);
+                                }
+                              });
+                            }}
+                            title="填入输入框编辑并重发"
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-indigo-100/85 transition hover:bg-white/15 hover:text-white"
+                          >
+                            <Pencil className="h-3 w-3 shrink-0" />
+                            <span>编辑</span>
+                          </button>
+                        )}
+                        {msg.content && (
+                          <CopyButton
+                            text={msg.content}
+                            label="复制"
+                            copiedLabel="已复制"
+                            title="复制消息"
+                            className="text-indigo-100/85 hover:bg-white/15 hover:text-white"
+                          />
+                        )}
                       </div>
                     )}
                   </div>
@@ -1892,6 +1944,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                     {(msg.usage || (!msg.id.startsWith('stream-') && (msg.content || msg.error))) && (
                       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 pt-2 text-[11px] text-slate-400 dark:border-slate-800/80 dark:text-slate-500">
+                        {!msg.id.startsWith('stream-') && msg.created_at && (
+                          <span className="tabular-nums">{formatMsgTime(msg.created_at)}</span>
+                        )}
                         {msg.usage && (
                           <>
                             <span>输入: {msg.usage.input_tokens ?? 0}</span>

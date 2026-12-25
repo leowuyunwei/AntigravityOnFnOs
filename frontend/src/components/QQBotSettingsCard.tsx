@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   QrCode,
@@ -14,15 +14,12 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
-  ChevronDown,
-  Sparkles,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { AgyUsage, ModelOption, QQBotQRStatus, QQBotStatus } from '../types';
 import { DirPickerModal } from './DirPickerModal';
-import { ModelEffortMenu } from './ModelEffortMenu';
+import { ModelPickerButton } from './ModelPickerButton';
 import { QQIcon } from './ChannelIcons';
-import { resolveSelectionDisplay } from '../utils/modelCatalog';
 
 interface QQBotSettingsCardProps {
   models: ModelOption[];
@@ -87,33 +84,6 @@ export const QQBotSettingsCard: React.FC<QQBotSettingsCardProps> = ({
   });
   const [pickerOpen, setPickerOpen] = useState(false);
   const [savingCfg, setSavingCfg] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const modelMenuAnchorRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!modelMenuOpen) return;
-    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
-      if (modelMenuAnchorRef.current && !modelMenuAnchorRef.current.contains(e.target as Node)) {
-        setModelMenuOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setModelMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('touchstart', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('touchstart', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [modelMenuOpen]);
-
-  const modelSelectionDisplay = useMemo(
-    () => resolveSelectionDisplay(botForm.model, botForm.effort, models),
-    [botForm.model, botForm.effort, models]
-  );
 
   const syncFormFromStatus = useCallback((st: QQBotStatus) => {
     setBotForm({
@@ -723,56 +693,23 @@ export const QQBotSettingsCard: React.FC<QQBotSettingsCardProps> = ({
                 <label className="mb-1 block text-xs text-slate-600 dark:text-slate-400">
                   QQ 专属模型与思考强度（可选）
                 </label>
-                <div ref={modelMenuAnchorRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setModelMenuOpen((v) => !v)}
-                    title={modelSelectionDisplay.fullTitle}
-                    className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
-                      modelMenuOpen
-                        ? 'border-indigo-500 bg-indigo-50/40 text-slate-900 ring-2 ring-indigo-500/15 dark:border-indigo-500/70 dark:bg-indigo-500/10 dark:text-white'
-                        : 'border-slate-300 bg-white text-slate-900 hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
-                      <span className="truncate font-medium">
-                        {botForm.model || botForm.effort
-                          ? modelSelectionDisplay.modelName
-                          : '跟随全局默认'}
-                      </span>
-                      {modelSelectionDisplay.effortBadge && (
-                        <span className="shrink-0 rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-                          {modelSelectionDisplay.effortBadge}
-                        </span>
-                      )}
-                    </div>
-                    <ChevronDown
-                      className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
-                        modelMenuOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
-                  <ModelEffortMenu
-                    open={modelMenuOpen}
-                    placement="bottom"
-                    model={botForm.model}
-                    effort={botForm.effort}
-                    models={models}
-                    usage={usage}
-                    usageLoading={usageLoading}
-                    onSelect={(nextModel, nextEffort) =>
-                      setBotForm((prev) => ({
-                        ...prev,
-                        model: nextModel,
-                        effort: nextEffort,
-                      }))
-                    }
-                    onClose={() => setModelMenuOpen(false)}
-                    onRefreshModels={onRefreshModels}
-                    onRefreshUsage={onRefreshUsage}
-                  />
-                </div>
+                <ModelPickerButton
+                  model={botForm.model}
+                  effort={botForm.effort}
+                  models={models}
+                  usage={usage}
+                  usageLoading={usageLoading}
+                  emptyLabel="跟随全局默认"
+                  onSelect={(nextModel, nextEffort) =>
+                    setBotForm((prev) => ({
+                      ...prev,
+                      model: nextModel,
+                      effort: nextEffort,
+                    }))
+                  }
+                  onRefreshModels={onRefreshModels}
+                  onRefreshUsage={onRefreshUsage}
+                />
               </div>
 
               <div>
