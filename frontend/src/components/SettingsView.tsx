@@ -187,7 +187,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const updated = await api.updateSettings(form);
       onSettingsSaved(updated);
-      const st = await api.agyStatus();
+      const st = await api.agyStatus(true);
       onAgyStatusUpdated(st);
       await fetchRcStatus();
       setSaveMsg('设置已保存并生效');

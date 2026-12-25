@@ -54,11 +54,18 @@ export default function App() {
 
   const activeSessionIdRef = useRef<string | null>(null);
   const prevTabRef = useRef<ActiveTab>(activeTab);
+  const prevStatusTabRef = useRef<ActiveTab>(activeTab);
   const selectSeqRef = useRef(0);
+  const modelsCountRef = useRef(0);
+  const modelsLoadingRef = useRef(false);
 
   useEffect(() => {
     activeSessionIdRef.current = activeSession?.id ?? null;
   }, [activeSession?.id]);
+
+  useEffect(() => {
+    modelsCountRef.current = models.length;
+  }, [models.length]);
 
   const isAdmin = !auth?.user?.from_gateway || auth.user.is_admin;
 
@@ -99,6 +106,8 @@ export default function App() {
   }, []);
 
   const refreshModels = useCallback(async () => {
+    if (modelsLoadingRef.current) return;
+    modelsLoadingRef.current = true;
     try {
       const res = await api.agyModels();
       if (Array.isArray(res.models)) {
@@ -106,6 +115,8 @@ export default function App() {
       }
     } catch {
       // ignore
+    } finally {
+      modelsLoadingRef.current = false;
     }
   }, []);
 
@@ -145,17 +156,19 @@ export default function App() {
   }, [auth?.authenticated, loadAppData]);
 
   useEffect(() => {
-    if (!auth?.authenticated) return;
+    const prev = prevStatusTabRef.current;
+    prevStatusTabRef.current = activeTab;
+    if (!auth?.authenticated || prev === activeTab) return;
     api
-      .agyStatus()
+      .agyStatus(prev === 'terminal')
       .then((st) => {
         setAgyStatus(st);
-        if (st.installed && models.length === 0) {
+        if (st.installed && modelsCountRef.current === 0) {
           refreshModels();
         }
       })
       .catch(() => {});
-  }, [auth?.authenticated, activeTab, models.length, refreshModels]);
+  }, [auth?.authenticated, activeTab, refreshModels]);
 
   const refreshSessionsList = useCallback(async () => {
     try {
@@ -425,7 +438,7 @@ export default function App() {
             launchRequest={termLaunch}
             onStatusRefresh={async () => {
               try {
-                const st = await api.agyStatus();
+                const st = await api.agyStatus(true);
                 setAgyStatus(st);
                 if (st.installed) refreshModels();
               } catch {

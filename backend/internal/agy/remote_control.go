@@ -153,7 +153,7 @@ func (s *remoteControlSupervisor) stopLocked() {
 	if stopCh != nil {
 		close(stopCh)
 	}
-	stopRemoteControlProcess(cmd)
+	stopRemoteControlProcess(cmd, doneCh)
 	if doneCh != nil {
 		<-doneCh
 	}
@@ -253,7 +253,7 @@ func (s *remoteControlSupervisor) runLoop(stopCh <-chan struct{}, doneCh chan st
 		select {
 		case <-stopCh:
 			s.mu.Unlock()
-			stopRemoteControlProcess(cmd)
+			stopRemoteControlProcess(cmd, nil)
 			_ = pw.Close()
 			_ = pr.Close()
 			_ = cmd.Wait()
@@ -345,7 +345,7 @@ func (s *remoteControlSupervisor) runLoop(stopCh <-chan struct{}, doneCh chan st
 	}
 }
 
-func stopRemoteControlProcess(cmd *exec.Cmd) {
+func stopRemoteControlProcess(cmd *exec.Cmd, doneCh <-chan struct{}) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
@@ -355,7 +355,17 @@ func stopRemoteControlProcess(cmd *exec.Cmd) {
 	}
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	go func(p int) {
-		time.Sleep(2 * time.Second)
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		if doneCh != nil {
+			select {
+			case <-doneCh:
+				return
+			case <-timer.C:
+			}
+		} else {
+			<-timer.C
+		}
 		_ = syscall.Kill(-p, syscall.SIGKILL)
 	}(pid)
 }

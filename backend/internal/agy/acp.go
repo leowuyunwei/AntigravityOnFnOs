@@ -1142,6 +1142,9 @@ func (w *acpWorker) ensureACPSession(ctx context.Context, req ChatRequest, turn 
 		"mcpServers": []any{},
 	})
 	if err != nil {
+		if isACPNetworkError(err) {
+			return formatACPNetworkError(err)
+		}
 		if isACPAuthError(err) {
 			return formatACPAuthError(err)
 		}
@@ -1162,8 +1165,96 @@ func (w *acpWorker) ensureACPSession(ctx context.Context, req ChatRequest, turn 
 	return nil
 }
 
-func isACPAuthError(err error) bool {
+func acpErrorFullText(err error) string {
 	if err == nil {
+		return ""
+	}
+	var re *rpcError
+	if errors.As(err, &re) {
+		data := strings.TrimSpace(string(re.Data))
+		if data != "" && data != "null" {
+			return err.Error() + " " + data
+		}
+	}
+	return err.Error()
+}
+
+func isACPNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(acpErrorFullText(err))
+	permanentAuthTerms := []string{
+		"invalid_grant",
+		"invalid_token",
+		"expired or revoked",
+		"token has been revoked",
+		"not signed in",
+		"not logged in",
+	}
+	for _, term := range permanentAuthTerms {
+		if strings.Contains(lower, term) {
+			return false
+		}
+	}
+
+	networkTerms := []string{
+		"eof",
+		"proxyconnect",
+		"dial tcp",
+		"connection refused",
+		"connection reset",
+		"broken pipe",
+		"i/o timeout",
+		"tls handshake timeout",
+		"context deadline exceeded",
+		"timed out",
+		"no such host",
+		"network is unreachable",
+		"no route to host",
+		"network error",
+		"ssl_error",
+		"x509",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+		"client.timeout",
+	}
+	for _, term := range networkTerms {
+		if strings.Contains(lower, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatACPNetworkError(err error) error {
+	detail := ""
+	if err != nil {
+		var re *rpcError
+		if errors.As(err, &re) {
+			detail = strings.TrimSpace(re.Message)
+			data := strings.TrimSpace(string(re.Data))
+			if data != "" && data != "null" && !strings.Contains(detail, data) {
+				if detail != "" {
+					detail += ": " + data
+				} else {
+					detail = data
+				}
+			}
+		}
+		if detail == "" {
+			detail = err.Error()
+		}
+	}
+	return fmt.Errorf(
+		"连接 Google/Antigravity 服务时出现网络或代理抖动（%s）。\n本地登录凭据通常仍然有效，请检查「设置中心 → 网络与代理」节点稳定性后重试。",
+		detail,
+	)
+}
+
+func isACPAuthError(err error) bool {
+	if err == nil || isACPNetworkError(err) {
 		return false
 	}
 	var re *rpcError
@@ -1178,7 +1269,7 @@ func isACPAuthError(err error) bool {
 
 func formatACPAuthError(err error) error {
 	return fmt.Errorf(
-		"Antigravity CLI 尚未登录或登录凭据已失效（%w）。\n请点击下方按钮前往「内置 Web 终端」完成 Google 账号登录（支持无浏览器复制授权码）；若此前仅在系统 SSH 中登录过，请注意本应用使用独立隔离 HOME 目录，需在内置终端中重新登录一次。",
+		"Antigravity CLI 尚未登录或登录凭据已失效（%w）。\n请点击下方按钮前往「内置 Web 终端」完成 Google 账号登录（支持无浏览器复制授权码）；若已登录，也可能是刷新令牌时遇到代理抖动，请稍后重试。若此前仅在系统 SSH 中登录过，请注意本应用使用独立隔离 HOME 目录，需在内置终端中重新登录一次。",
 		err,
 	)
 }
@@ -1394,7 +1485,10 @@ func (m *Manager) runACPTurn(
 	}
 
 	if promptErr != nil {
-		if isACPAuthError(promptErr) {
+		if isACPNetworkError(promptErr) {
+			promptErr = formatACPNetworkError(promptErr)
+			w.Close()
+		} else if isACPAuthError(promptErr) {
 			promptErr = formatACPAuthError(promptErr)
 			w.Close()
 		}

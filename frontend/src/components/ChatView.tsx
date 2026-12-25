@@ -1501,6 +1501,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             </button>
                           </div>
                         )}
+                        {isAdmin && msg.error.includes('网络或代理抖动') && (
+                          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={onGoToSettings}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-200 dark:hover:bg-rose-500/20"
+                            >
+                              <span>检查代理设置</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 

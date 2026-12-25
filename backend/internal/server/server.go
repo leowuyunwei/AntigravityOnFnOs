@@ -430,6 +430,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nextCfg := s.cfgStore.Get()
+	if nextCfg.HTTPProxy != prevCfg.HTTPProxy ||
+		nextCfg.HTTPSProxy != prevCfg.HTTPSProxy ||
+		nextCfg.NoProxy != prevCfg.NoProxy ||
+		nextCfg.AgyBinaryPath != prevCfg.AgyBinaryPath {
+		s.agyMgr.InvalidateAuthCache()
+	}
 	if body.RemoteControlEnabled != nil && nextCfg.RemoteControlEnabled != prevCfg.RemoteControlEnabled {
 		s.agyMgr.SyncRemoteControl()
 	} else if nextCfg.RemoteControlEnabled &&

@@ -28,6 +28,19 @@ const OfficialManifestBaseURL = "https://antigravity-cli-auto-updater-9741690370
 
 const defaultSystemPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 const latestVersionCacheTTL = 10 * time.Minute
+const (
+	authCheckTimeout     = 10 * time.Second
+	authPositiveCacheTTL = 45 * time.Second
+	authFallbackCacheTTL = 15 * time.Second
+)
+
+type authCheckCall struct {
+	done   chan struct{}
+	bin    string
+	home   string
+	gen    uint64
+	result bool
+}
 
 var semverPattern = regexp.MustCompile(`v?(\d+\.\d+(?:\.\d+)?)`)
 
@@ -67,6 +80,22 @@ type Manager struct {
 	latestVersion   string
 	latestErr       string
 	latestCheckedAt time.Time
+
+	authMu          sync.Mutex
+	authGen         uint64
+	authCachedOK    bool
+	authHadCredFile bool
+	authCachedBin   string
+	authCachedHome  string
+	authCheckedAt   time.Time
+	authCacheTTL    time.Duration
+	authInFlight    *authCheckCall
+
+	versionMu      sync.Mutex
+	versionBin     string
+	versionModTime time.Time
+	versionSize    int64
+	versionValue   string
 }
 
 func NewManager(cfgStore *config.Store) *Manager {
@@ -280,7 +309,27 @@ func (m *Manager) GetStatus(ctx context.Context) Status {
 	return m.GetStatusWithRefresh(ctx, false)
 }
 
-// GetStatusWithRefresh inspects agy status and optionally bypasses the cached latest release check.
+// InvalidateAuthCache clears cached authentication status and binary version info.
+func (m *Manager) InvalidateAuthCache() {
+	m.authMu.Lock()
+	m.authGen++
+	m.authCachedOK = false
+	m.authHadCredFile = false
+	m.authCachedBin = ""
+	m.authCachedHome = ""
+	m.authCheckedAt = time.Time{}
+	m.authCacheTTL = 0
+	m.authMu.Unlock()
+
+	m.versionMu.Lock()
+	m.versionBin = ""
+	m.versionModTime = time.Time{}
+	m.versionSize = 0
+	m.versionValue = ""
+	m.versionMu.Unlock()
+}
+
+// GetStatusWithRefresh inspects agy status and optionally bypasses cached auth/version checks.
 func (m *Manager) GetStatusWithRefresh(ctx context.Context, forceRefresh bool) Status {
 	cfg := m.cfgStore.Get()
 	paths := m.cfgStore.Paths()
@@ -291,18 +340,9 @@ func (m *Manager) GetStatusWithRefresh(ctx context.Context, forceRefresh bool) S
 		BinaryPath:    bin,
 		HomeDir:       paths.HomeDir,
 		ProxyActive:   cfg.HTTPProxy != "" || cfg.HTTPSProxy != "",
-		Authenticated: m.checkAuthenticated(ctx, bin, paths.HomeDir),
+		Authenticated: m.checkAuthenticatedCached(ctx, bin, paths.HomeDir, forceRefresh),
 		WarmSessions:  m.acpPool.activeSessionIDs(),
-	}
-
-	if bin != "" {
-		verCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(verCtx, bin, "--version")
-		cmd.Env = m.BuildEnv()
-		if out, err := cmd.CombinedOutput(); err == nil {
-			st.Version = strings.TrimSpace(string(out))
-		}
+		Version:       m.detectVersion(ctx, bin, forceRefresh),
 	}
 
 	latest, checkErr := m.fetchLatestVersion(ctx, forceRefresh)
@@ -313,6 +353,41 @@ func (m *Manager) GetStatusWithRefresh(ctx context.Context, forceRefresh bool) S
 	}
 
 	return st
+}
+
+func (m *Manager) detectVersion(ctx context.Context, bin string, forceRefresh bool) string {
+	if bin == "" {
+		return ""
+	}
+	info, statErr := os.Stat(bin)
+	if !forceRefresh && statErr == nil {
+		m.versionMu.Lock()
+		if m.versionBin == bin && m.versionSize == info.Size() && m.versionModTime.Equal(info.ModTime()) && m.versionValue != "" {
+			v := m.versionValue
+			m.versionMu.Unlock()
+			return v
+		}
+		m.versionMu.Unlock()
+	}
+
+	verCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(verCtx, bin, "--version")
+	cmd.Env = m.BuildEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	ver := strings.TrimSpace(string(out))
+	if ver != "" && statErr == nil {
+		m.versionMu.Lock()
+		m.versionBin = bin
+		m.versionModTime = info.ModTime()
+		m.versionSize = info.Size()
+		m.versionValue = ver
+		m.versionMu.Unlock()
+	}
+	return ver
 }
 
 func (m *Manager) fetchLatestVersion(ctx context.Context, forceRefresh bool) (string, string) {
@@ -482,35 +557,182 @@ func (m *Manager) ListModels(ctx context.Context) ([]ModelOption, error) {
 	return models, nil
 }
 
+func (m *Manager) checkAuthenticatedCached(ctx context.Context, bin, homeDir string, forceRefresh bool) bool {
+	if !forceRefresh {
+		m.authMu.Lock()
+		if m.authCachedOK &&
+			m.authCachedBin == bin &&
+			m.authCachedHome == homeDir &&
+			m.authCacheTTL > 0 &&
+			time.Since(m.authCheckedAt) < m.authCacheTTL {
+			hadCredFile := m.authHadCredFile
+			m.authMu.Unlock()
+			if !hadCredFile || m.hasCredentialFiles(homeDir) {
+				return true
+			}
+		} else {
+			m.authMu.Unlock()
+		}
+	}
+
+	m.authMu.Lock()
+	if !forceRefresh &&
+		m.authInFlight != nil &&
+		m.authInFlight.bin == bin &&
+		m.authInFlight.home == homeDir &&
+		m.authInFlight.gen == m.authGen {
+		call := m.authInFlight
+		m.authMu.Unlock()
+		select {
+		case <-call.done:
+			return call.result
+		case <-ctx.Done():
+			return m.hasCredentialFiles(homeDir)
+		}
+	}
+
+	call := &authCheckCall{
+		done: make(chan struct{}),
+		bin:  bin,
+		home: homeDir,
+		gen:  m.authGen,
+	}
+	m.authInFlight = call
+	m.authMu.Unlock()
+
+	go func() {
+		ok, verifiedByCLI := m.checkAuthenticatedWithSource(context.Background(), bin, homeDir)
+		hadCred := ok && m.hasCredentialFiles(homeDir)
+
+		m.authMu.Lock()
+		if m.authGen == call.gen && ok {
+			m.authCachedOK = true
+			m.authHadCredFile = hadCred
+			m.authCachedBin = bin
+			m.authCachedHome = homeDir
+			m.authCheckedAt = time.Now()
+			if verifiedByCLI {
+				m.authCacheTTL = authPositiveCacheTTL
+			} else {
+				m.authCacheTTL = authFallbackCacheTTL
+			}
+		} else if m.authGen == call.gen && !ok {
+			m.authCachedOK = false
+			m.authHadCredFile = false
+			m.authCacheTTL = 0
+		}
+		if m.authInFlight == call {
+			m.authInFlight = nil
+		}
+		call.result = ok
+		close(call.done)
+		m.authMu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		return call.result
+	case <-ctx.Done():
+		return m.hasCredentialFiles(homeDir)
+	}
+}
+
 func (m *Manager) checkAuthenticated(ctx context.Context, bin, homeDir string) bool {
+	ok, _ := m.checkAuthenticatedWithSource(ctx, bin, homeDir)
+	return ok
+}
+
+func (m *Manager) checkAuthenticatedWithSource(ctx context.Context, bin, homeDir string) (bool, bool) {
 	if bin != "" {
-		checkCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		checkCtx, cancel := context.WithTimeout(ctx, authCheckTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(checkCtx, bin, "login", "--status")
 		cmd.Env = m.BuildEnv("NO_COLOR=1")
 		out, err := cmd.CombinedOutput()
 		if err == nil {
-			return true
+			return true, true
 		}
-		// If the CLI supports `agy login --status`, exit code 1 means not signed in.
-		// Older agy versions (< 1.5.28) return an unknown command/flag error, in which
-		// case we fall back to inspecting known credential files.
-		if checkCtx.Err() == nil {
-			lower := strings.ToLower(string(out))
-			unsupported := strings.Contains(lower, "unknown command") ||
-				strings.Contains(lower, "unknown flag") ||
-				strings.Contains(lower, "unrecognized") ||
-				strings.Contains(lower, "invalid option") ||
-				strings.Contains(lower, "flag provided but not defined")
-			if !unsupported {
-				var exitErr *exec.ExitError
-				if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-					return false
-				}
-			}
+		if checkCtx.Err() != nil {
+			return m.hasCredentialFiles(homeDir), false
+		}
+		// If the CLI supports `agy login --status`, exit code 1 means not signed in
+		// unless the output indicates an unsupported flag/command or transient network error.
+		lower := strings.ToLower(string(out))
+		unsupported := strings.Contains(lower, "unknown command") ||
+			strings.Contains(lower, "unknown flag") ||
+			strings.Contains(lower, "unrecognized") ||
+			strings.Contains(lower, "invalid option") ||
+			strings.Contains(lower, "flag provided but not defined")
+		if unsupported || isTransientAuthCheckError(lower) {
+			return m.hasCredentialFiles(homeDir), false
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return false, true
 		}
 	}
-	return m.hasCredentialFiles(homeDir)
+	return m.hasCredentialFiles(homeDir), false
+}
+
+func isTransientAuthCheckError(lower string) bool {
+	permanentTerms := []string{
+		"not signed in",
+		"not logged in",
+		"no saved credentials",
+		"no credentials",
+		"invalid_grant",
+		"invalid_token",
+		"expired or revoked",
+		"token has been revoked",
+		"unauthenticated",
+		"unauthorized",
+		"http 401",
+		"status 401",
+		"(401)",
+		"access_denied",
+	}
+	for _, term := range permanentTerms {
+		if strings.Contains(lower, term) {
+			return false
+		}
+	}
+
+	transientTerms := []string{
+		"could not verify saved credentials",
+		"eof",
+		"timeout",
+		"timed out",
+		"deadline exceeded",
+		"proxyconnect",
+		"proxy ",
+		"connection refused",
+		"connection reset",
+		"broken pipe",
+		"dial tcp",
+		"no such host",
+		"temporary failure",
+		"network is unreachable",
+		"no route to host",
+		"network error",
+		"tls",
+		"ssl",
+		"x509",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+		"server misbehaving",
+		"i/o timeout",
+		"client.timeout",
+		"http 502",
+		"http 503",
+		"http 504",
+	}
+	for _, term := range transientTerms {
+		if strings.Contains(lower, term) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) hasCredentialFiles(homeDir string) bool {
@@ -522,16 +744,21 @@ func (m *Manager) hasCredentialFiles(homeDir string) bool {
 	// Only treat actual OAuth / credential token files as authenticated; do not
 	// match generic config/state files like settings.json or installation_id.
 	tokenFiles := []string{
+		filepath.Join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
 		filepath.Join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
 		filepath.Join(homeDir, ".gemini", "antigravity-cli", "acp_token.json"),
 		filepath.Join(homeDir, ".gemini", "antigravity-cli", "oauth_creds.json"),
 		filepath.Join(homeDir, ".gemini", "antigravity-cli", "credentials.json"),
 		filepath.Join(homeDir, ".gemini", "oauth_creds.json"),
 		filepath.Join(homeDir, ".gemini", "google_accounts.json"),
+		filepath.Join(homeDir, ".config", "antigravity", "antigravity-oauth-token-unified"),
 		filepath.Join(homeDir, ".config", "antigravity", "antigravity-oauth-token"),
 		filepath.Join(homeDir, ".config", "antigravity", "oauth_creds.json"),
+		filepath.Join(homeDir, ".config", "antigravity-cli", "antigravity-oauth-token-unified"),
 		filepath.Join(homeDir, ".config", "antigravity-cli", "antigravity-oauth-token"),
+		filepath.Join(homeDir, ".local", "share", "antigravity", "antigravity-oauth-token-unified"),
 		filepath.Join(homeDir, ".local", "share", "antigravity", "antigravity-oauth-token"),
+		filepath.Join(homeDir, ".local", "share", "antigravity-cli", "antigravity-oauth-token-unified"),
 		filepath.Join(homeDir, ".local", "share", "antigravity-cli", "antigravity-oauth-token"),
 	}
 	for _, f := range tokenFiles {
@@ -688,6 +915,7 @@ func (m *Manager) InstallOrUpgrade(ctx context.Context, onLog func(line string))
 	m.latestMu.Lock()
 	m.latestCheckedAt = time.Time{}
 	m.latestMu.Unlock()
+	m.InvalidateAuthCache()
 
 	return nil
 }
