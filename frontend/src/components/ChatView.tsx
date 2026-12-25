@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  ArrowDown,
   ArrowUp,
   Square,
   FolderOpen,
@@ -12,13 +13,15 @@ import {
   Wrench,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
   Sparkles,
   AlertTriangle,
   Shield,
   Check,
   CheckCircle2,
   Loader2,
-  RefreshCw,
   Paperclip,
   FileText,
   Zap,
@@ -38,7 +41,9 @@ import type {
   ToolCall,
 } from '../types';
 import { DirPickerModal } from './DirPickerModal';
-import { extractLocalFilePath, openPathInFnOS } from '../utils/fnosBridge';
+import { ModelEffortMenu } from './ModelEffortMenu';
+import { copyToClipboard, extractLocalFilePath, openPathInFnOS } from '../utils/fnosBridge';
+import { resolveSelectionDisplay } from '../utils/modelCatalog';
 
 const markdownUrlTransform = (url: string): string => {
   if (/^file:\/\//i.test(url)) return url;
@@ -71,14 +76,131 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/permissions', desc: '查看当前权限与工具执行策略', category: 'tools' },
 ];
 
-const EFFORT_OPTIONS: { value: string; label: string; shortLabel: string }[] = [
-  { value: '', label: '默认', shortLabel: '默认' },
-  { value: 'low', label: '低 (low)', shortLabel: '低' },
-  { value: 'medium', label: '中 (medium)', shortLabel: '中' },
-  { value: 'high', label: '高 (high)', shortLabel: '高' },
-  { value: 'xhigh', label: '极高 (xhigh)', shortLabel: '极高' },
-  { value: 'max', label: '最大 (max)', shortLabel: '最大' },
-];
+function extractReactText(node: React.ReactNode): string {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractReactText).join('');
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractReactText(node.props.children);
+  }
+  return '';
+}
+
+function summarizeToolInput(input?: string): string {
+  if (!input) return '';
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const preferredKeys = [
+        'command',
+        'CommandLine',
+        'cmd',
+        'file_path',
+        'path',
+        'Path',
+        'url',
+        'query',
+        'pattern',
+        'description',
+      ];
+      for (const k of preferredKeys) {
+        const val = parsed[k];
+        if (typeof val === 'string' && val.trim()) {
+          const single = val.replace(/\s+/g, ' ').trim();
+          return single.length > 64 ? `${single.slice(0, 64)}…` : single;
+        }
+      }
+    } catch {
+      // fall through to plain line summary
+    }
+  }
+  const firstLine = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  if (!firstLine) return '';
+  const single = firstLine.replace(/\s+/g, ' ');
+  return single.length > 64 ? `${single.slice(0, 64)}…` : single;
+}
+
+const CopyButton: React.FC<{
+  text: string;
+  label?: string;
+  copiedLabel?: string;
+  title?: string;
+  className?: string;
+}> = ({ text, label = '复制', copiedLabel = '已复制', title, className = '' }) => {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const ok = await copyToClipboard(text);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 1800);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      title={title || label}
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition ${className}`}
+    >
+      {copied ? (
+        <Check className="h-3 w-3 shrink-0 text-emerald-500 dark:text-emerald-400" />
+      ) : (
+        <Copy className="h-3 w-3 shrink-0" />
+      )}
+      <span>{copied ? copiedLabel : label}</span>
+    </button>
+  );
+};
+
+const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+  const childEl = React.isValidElement<{ className?: string; children?: React.ReactNode }>(children)
+    ? children
+    : null;
+  const className = childEl?.props?.className || '';
+  const langMatch = /language-([^\s]+)/i.exec(className);
+  const lang = langMatch ? langMatch[1] : '';
+  const rawCode = extractReactText(childEl ? childEl.props.children : children).replace(/\n$/, '');
+
+  return (
+    <div className="my-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-100/90 dark:border-slate-700/80 dark:bg-[#0b1120]">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-200/50 px-3 py-1.5 dark:border-slate-800/80 dark:bg-slate-900/80">
+        <span className="truncate font-mono text-[10px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          {lang || 'code'}
+        </span>
+        <CopyButton
+          text={rawCode}
+          title="复制代码"
+          className="text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+        />
+      </div>
+      <pre className="code-block-pre overflow-x-auto px-3.5 py-3 text-[0.82rem] leading-relaxed text-slate-900 dark:text-slate-200">
+        {children}
+      </pre>
+    </div>
+  );
+};
 
 const PERMISSION_OPTIONS: {
   value: string;
@@ -135,21 +257,47 @@ interface ChatViewProps {
   onGoToTerminal: () => void;
 }
 
-const ThinkingBlock: React.FC<{ thinking: string; defaultOpen?: boolean }> = ({
-  thinking,
-  defaultOpen = false,
-}) => {
-  const [open, setOpen] = useState(defaultOpen);
+const ThinkingBlock: React.FC<{
+  thinking: string;
+  isStreaming?: boolean;
+  hasContent?: boolean;
+}> = ({ thinking, isStreaming = false, hasContent = false }) => {
+  const userToggledRef = useRef(false);
+  const [open, setOpen] = useState(Boolean(isStreaming && !hasContent));
+
+  useEffect(() => {
+    if (userToggledRef.current) return;
+    if (hasContent || !isStreaming) {
+      setOpen(false);
+    } else {
+      setOpen(true);
+    }
+  }, [hasContent, isStreaming]);
+
   if (!thinking) return null;
+
+  const activelyThinking = isStreaming && !hasContent;
 
   return (
     <div className="mb-3 overflow-hidden rounded-xl border border-indigo-200 bg-indigo-50/70 dark:border-indigo-500/20 dark:bg-indigo-950/20">
       <button
-        onClick={() => setOpen(!open)}
+        type="button"
+        onClick={() => {
+          userToggledRef.current = true;
+          setOpen((v) => !v);
+        }}
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-indigo-700 hover:bg-indigo-100/70 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
       >
-        <Brain className="h-3.5 w-3.5" />
-        <span>思考过程</span>
+        <Brain className="h-3.5 w-3.5 shrink-0" />
+        <span>{activelyThinking ? '正在深度思考...' : '思考过程'}</span>
+        {activelyThinking && (
+          <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-500 dark:bg-indigo-400" />
+        )}
+        {!open && (
+          <span className="rounded bg-indigo-100/80 px-1.5 py-0.5 font-mono text-[10px] font-normal text-indigo-600/80 dark:bg-indigo-500/15 dark:text-indigo-300/80">
+            {thinking.length} 字
+          </span>
+        )}
         <span className="ml-auto text-slate-400">
           {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
         </span>
@@ -165,37 +313,54 @@ const ThinkingBlock: React.FC<{ thinking: string; defaultOpen?: boolean }> = ({
 
 const ToolCallCard: React.FC<{ tool: ToolCall }> = ({ tool }) => {
   const [open, setOpen] = useState(false);
+  const inputPreview = useMemo(() => summarizeToolInput(tool.input), [tool.input]);
+
   return (
     <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-xs dark:border-slate-700/80 dark:bg-slate-950/70">
       <button
+        type="button"
         onClick={() => setOpen(!open)}
         className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800/60"
       >
         {tool.status === 'running' ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500 dark:text-amber-400" />
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-500 dark:text-amber-400" />
         ) : tool.status === 'error' ? (
-          <AlertTriangle className="h-3.5 w-3.5 text-rose-500 dark:text-rose-400" />
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500 dark:text-rose-400" />
         ) : (
-          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
         )}
-        <Wrench className="h-3.5 w-3.5 text-slate-400" />
-        <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
+        <Wrench className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span className="shrink-0 font-mono font-medium text-slate-800 dark:text-slate-200">
           {tool.name || 'Tool'}
         </span>
-        <span className="ml-auto text-[10px] uppercase text-slate-400 dark:text-slate-500">
+        {!open && inputPreview && (
+          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-400 dark:text-slate-500">
+            {inputPreview}
+          </span>
+        )}
+        <span
+          className={`${!open && inputPreview ? 'shrink-0' : 'ml-auto shrink-0'} text-[10px] uppercase text-slate-400 dark:text-slate-500`}
+        >
           {tool.status}
         </span>
         {open ? (
-          <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
         ) : (
-          <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
         )}
       </button>
       {open && (
         <div className="space-y-2 border-t border-slate-200 p-3 font-mono text-[11px] dark:border-slate-800">
           {tool.input && (
             <div>
-              <div className="mb-1 text-slate-500">输入参数</div>
+              <div className="mb-1 flex items-center justify-between gap-2 text-slate-500">
+                <span>输入参数</span>
+                <CopyButton
+                  text={tool.input}
+                  title="复制输入参数"
+                  className="font-sans text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                />
+              </div>
               <pre className="max-h-48 overflow-auto rounded-lg bg-white p-2 text-slate-800 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-0">
                 {tool.input}
               </pre>
@@ -203,7 +368,14 @@ const ToolCallCard: React.FC<{ tool: ToolCall }> = ({ tool }) => {
           )}
           {tool.output && (
             <div>
-              <div className="mb-1 text-slate-500">执行输出</div>
+              <div className="mb-1 flex items-center justify-between gap-2 text-slate-500">
+                <span>执行输出</span>
+                <CopyButton
+                  text={tool.output}
+                  title="复制执行输出"
+                  className="font-sans text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                />
+              </div>
               <pre className="max-h-56 overflow-auto rounded-lg bg-white p-2 text-slate-800 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-0">
                 {tool.output}
               </pre>
@@ -252,6 +424,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [pendingPerms, setPendingPerms] = useState<PermissionRequest[]>([]);
   const [submittingPermId, setSubmittingPermId] = useState<string | null>(null);
 
+  // Scroll & lightbox UI state
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [lightboxImg, setLightboxImg] = useState<{ url: string; name: string } | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
   const streamTokenRef = useRef(0);
   const attachedRunRef = useRef<{ sessionId: string; runId?: string } | null>(null);
@@ -259,6 +435,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const reconnectingRef = useRef(false);
   const wakeReconnectRef = useRef<(() => void) | null>(null);
   const stopTimerRef = useRef<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -524,14 +702,52 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
   }, [openMenu]);
 
+  // Auto-grow textarea height between 44px and 160px
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), 160);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 160 ? 'auto' : 'hidden';
+  }, [input]);
+
+  // Close image lightbox on Escape
+  useEffect(() => {
+    if (!lightboxImg) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxImg(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxImg]);
+
+  const handleMessagesScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = dist < 120;
+    setShowScrollBottom(dist >= 160);
+  };
+
+  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    bottomRef.current?.scrollIntoView({ behavior });
+  };
+
+  useEffect(() => {
+    if (!isNearBottomRef.current) return;
+    bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth' });
   }, [
     session?.messages.length,
     draftMsg?.content,
     draftMsg?.thinking,
     draftMsg?.tool_calls?.length,
     pendingPerms.length,
+    streaming,
   ]);
 
   // Clear session-scoped UI state & detach any previous SSE listener (never cancels backend run)
@@ -555,6 +771,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setPendingAttachments([]);
     setUploadError(null);
     setOpenMenu(null);
+    setLightboxImg(null);
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    requestAnimationFrame(() => {
+      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    });
   }, [session?.id]);
 
   // Auto-attach to an in-flight background run after page refresh or session switch.
@@ -666,6 +888,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const markdownComponents = useMemo(
     () => ({
+      pre: ({ children }: React.ComponentPropsWithoutRef<'pre'>) => (
+        <CodeBlock>{children}</CodeBlock>
+      ),
       a: ({
         href,
         children,
@@ -837,6 +1062,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (!active) return;
     }
 
+    const prevInput = overridePrompt === undefined ? input : null;
+    const prevAttachments = overridePrompt === undefined ? pendingAttachments : null;
+
     setInput('');
     setSlashManualOpen(false);
     setOpenMenu(null);
@@ -844,6 +1072,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setPendingAttachments([]);
       setUploadError(null);
     }
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
     const token = ++streamTokenRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
@@ -921,6 +1151,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           // Another tab/device already has an active run; finalizing fetches active_run so we auto-attach.
           return;
         }
+        if (prevInput !== null) setInput(prevInput);
+        if (prevAttachments !== null) setPendingAttachments(prevAttachments);
+        onSessionUpdated(active);
         setUploadError(err.message);
         return;
       }
@@ -945,6 +1178,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           } catch {
             // Fall through to show original network error
           }
+          if (prevInput !== null) setInput(prevInput);
+          if (prevAttachments !== null) setPendingAttachments(prevAttachments);
+          onSessionUpdated(active);
           setUploadError(err instanceof Error ? err.message : '请求失败，请检查网络连接');
           return;
         }
@@ -991,10 +1227,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const workspace = session?.workspace || settings?.default_workspace || '/vol1';
   const extraDirs = session?.extra_dirs || [];
   const model = session?.model ?? settings?.default_model ?? '';
-  const [modelDraft, setModelDraft] = useState(model);
-  useEffect(() => {
-    setModelDraft(model);
-  }, [model, session?.id]);
   const effort = session?.effort ?? settings?.default_effort ?? '';
   const permMode = session?.permission_mode || settings?.default_permission_mode || 'default';
   const idleMinutes = settings?.persistent_idle_minutes ?? 10;
@@ -1002,15 +1234,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const messages = session?.messages || [];
 
-  const currentModelLabel = useMemo(() => {
-    if (!model) return '默认模型';
-    const found = models.find((m) => m.id === model);
-    return found ? found.label : model;
-  }, [model, models]);
-
-  const currentEffortMeta = useMemo(
-    () => EFFORT_OPTIONS.find((opt) => opt.value === effort) || EFFORT_OPTIONS[0],
-    [effort]
+  const selectionDisplay = useMemo(
+    () => resolveSelectionDisplay(model, effort, models),
+    [model, effort, models]
   );
 
   const visiblePermissionOptions = useMemo(
@@ -1127,7 +1353,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {/* Messages area */}
-      <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleMessagesScroll}
+          className="flex-1 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6"
+        >
         <div className="mx-auto max-w-4xl space-y-4 sm:space-y-5">
           {messages.length === 0 && !draftMsg ? (
             <div className="flex flex-col items-center justify-center py-10 text-center sm:py-16">
@@ -1166,25 +1397,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 {msg.role === 'user' ? (
-                  <div className="max-w-[88%] space-y-2 rounded-2xl rounded-tr-sm bg-indigo-600 px-3.5 py-2.5 text-sm text-white shadow sm:max-w-[82%] sm:px-4">
+                  <div className="group relative max-w-[88%] space-y-2 rounded-2xl rounded-tr-sm bg-indigo-600 px-3.5 py-2.5 text-sm text-white shadow sm:max-w-[82%] sm:px-4">
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="flex flex-wrap gap-2">
                         {msg.attachments.map((att) =>
                           att.is_image ? (
-                            <a
+                            <button
                               key={att.id}
-                              href={apiUrl(att.url)}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block overflow-hidden rounded-xl border border-white/20 bg-black/15"
-                              title={att.name}
+                              type="button"
+                              onClick={() =>
+                                setLightboxImg({ url: apiUrl(att.url), name: att.name })
+                              }
+                              className="block cursor-zoom-in overflow-hidden rounded-xl border border-white/20 bg-black/15 transition hover:border-white/50"
+                              title={`点击放大预览：${att.name}`}
                             >
                               <img
                                 src={apiUrl(att.url)}
                                 alt={att.name}
                                 className="max-h-48 max-w-[220px] object-contain"
                               />
-                            </a>
+                            </button>
                           ) : (
                             <a
                               key={att.id}
@@ -1204,13 +1436,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     )}
                     {msg.content && <div className="whitespace-pre-wrap">{msg.content}</div>}
+                    {msg.content && (
+                      <div className="flex justify-end pt-0.5 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
+                        <CopyButton
+                          text={msg.content}
+                          label="复制"
+                          copiedLabel="已复制"
+                          title="复制消息"
+                          className="text-indigo-100/85 hover:bg-white/15 hover:text-white"
+                        />
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="w-full max-w-full rounded-2xl border border-slate-200 bg-white p-3.5 text-sm text-slate-800 shadow-xs sm:max-w-[92%] sm:p-4 dark:border-slate-800/90 dark:bg-slate-900/80 dark:text-slate-100">
                     {msg.thinking && (
                       <ThinkingBlock
                         thinking={msg.thinking}
-                        defaultOpen={msg.id.startsWith('stream-') && !msg.content}
+                        isStreaming={msg.id.startsWith('stream-')}
+                        hasContent={Boolean(msg.content)}
                       />
                     )}
 
@@ -1260,11 +1504,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     )}
 
-                    {msg.usage && (
+                    {(msg.usage || (!msg.id.startsWith('stream-') && msg.content)) && (
                       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 pt-2 text-[11px] text-slate-400 dark:border-slate-800/80 dark:text-slate-500">
-                        <span>输入: {msg.usage.input_tokens ?? 0}</span>
-                        <span>输出: {msg.usage.output_tokens ?? 0}</span>
-                        <span>总计: {msg.usage.total_tokens ?? 0} tokens</span>
+                        {msg.usage && (
+                          <>
+                            <span>输入: {msg.usage.input_tokens ?? 0}</span>
+                            <span>输出: {msg.usage.output_tokens ?? 0}</span>
+                            <span>总计: {msg.usage.total_tokens ?? 0} tokens</span>
+                          </>
+                        )}
+                        {!msg.id.startsWith('stream-') && msg.content && (
+                          <CopyButton
+                            text={msg.content}
+                            label="复制回答"
+                            copiedLabel="已复制回答"
+                            title="复制完整回答"
+                            className="ml-auto text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                          />
+                        )}
                       </div>
                     )}
                   </div>
@@ -1348,6 +1605,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           <div ref={bottomRef} />
         </div>
+        </div>
+
+        {/* Floating scroll-to-bottom button */}
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom('smooth')}
+            aria-label="回到底部"
+            className="absolute right-4 bottom-3 z-20 flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-md backdrop-blur transition hover:border-indigo-300 hover:text-indigo-600 sm:right-6 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:border-indigo-500/60 dark:hover:text-indigo-300"
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+            <span>回到底部</span>
+          </button>
+        )}
       </div>
 
       {/* File link open feedback toast */}
@@ -1566,118 +1837,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {/* Combined Model & Thinking Effort Popover (full-width on mobile, w-80 on sm+) */}
-            {openMenu === 'model' && (
-              <div className="absolute right-0 bottom-full left-0 z-30 mb-2 space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl sm:right-auto sm:w-80 dark:border-slate-700 dark:bg-slate-900">
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-slate-400">模型选择</span>
-                    <button
-                      type="button"
-                      onClick={onRefreshModels}
-                      title="刷新可用模型列表 (agy models)"
-                      className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-indigo-600 transition hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/15"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      <span>刷新</span>
-                    </button>
-                  </div>
-
-                  {models.length > 0 ? (
-                    <div className="max-h-44 space-y-0.5 overflow-y-auto pr-0.5">
-                      <button
-                        type="button"
-                        onClick={() => updateMeta({ model: '' })}
-                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
-                          !model
-                            ? 'bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
-                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <span className="truncate">默认模型 (CLI 自动)</span>
-                        {!model && <Check className="h-3.5 w-3.5 shrink-0" />}
-                      </button>
-
-                      {models.map((m) => {
-                        const active = model === m.id;
-                        return (
-                          <button
-                            type="button"
-                            key={m.id}
-                            onClick={() => updateMeta({ model: m.id })}
-                            className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
-                              active
-                                ? 'bg-indigo-50 font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
-                                : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
-                            }`}
-                          >
-                            <span className="truncate">{m.label}</span>
-                            {active && <Check className="h-3.5 w-3.5 shrink-0" />}
-                          </button>
-                        );
-                      })}
-
-                      {model && !models.some((m) => m.id === model) && (
-                        <button
-                          type="button"
-                          onClick={() => updateMeta({ model })}
-                          className="flex w-full items-center justify-between gap-2 rounded-xl bg-indigo-50 px-2.5 py-1.5 text-left text-xs font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
-                        >
-                          <span className="truncate">{model}</span>
-                          <Check className="h-3.5 w-3.5 shrink-0" />
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    <input
-                      type="text"
-                      value={modelDraft}
-                      onChange={(e) => setModelDraft(e.target.value)}
-                      onBlur={() => {
-                        const trimmed = modelDraft.trim();
-                        if (trimmed !== model) void updateMeta({ model: trimmed });
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          const trimmed = modelDraft.trim();
-                          if (trimmed !== model) void updateMeta({ model: trimmed });
-                        }
-                      }}
-                      placeholder="输入模型 ID（回车确认，留空使用默认模型）"
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
-                    />
-                  )}
-                </div>
-
-                <div className="border-t border-slate-100 dark:border-slate-800" />
-
-                <div>
-                  <div className="mb-1.5 text-[11px] font-medium text-slate-400">
-                    思考强度 (--effort)
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {EFFORT_OPTIONS.map((opt) => {
-                      const active = effort === opt.value;
-                      return (
-                        <button
-                          type="button"
-                          key={opt.value || 'default'}
-                          onClick={() => updateMeta({ effort: opt.value })}
-                          className={`rounded-xl border px-2 py-1.5 text-xs transition ${
-                            active
-                              ? 'border-indigo-500 bg-indigo-50 font-medium text-indigo-700 dark:border-indigo-500/70 dark:bg-indigo-500/15 dark:text-indigo-300'
-                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-slate-600'
-                          }`}
-                        >
-                          {opt.shortLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
+            {/* Two-level Model -> Thinking Effort Cascading Menu */}
+            <ModelEffortMenu
+              open={openMenu === 'model'}
+              placement="top"
+              model={model}
+              effort={effort}
+              models={models}
+              onSelect={(nextModel, nextEffort) => {
+                void updateMeta({ model: nextModel, effort: nextEffort });
+              }}
+              onClose={() => setOpenMenu(null)}
+              onRefreshModels={onRefreshModels}
+            />
 
             {/* Permission Mode Popover (full-width on mobile, right-aligned w-64 on sm+) */}
             {openMenu === 'perm' && (
@@ -1793,7 +1965,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {/* Textarea */}
             <textarea
               ref={textareaRef}
-              rows={2}
+              rows={1}
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
@@ -1801,6 +1973,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
+                const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
                 if (slashOpen && filteredCommands.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -1812,7 +1985,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     setSlashIndex((i) => (i - 1 + filteredCommands.length) % filteredCommands.length);
                     return;
                   }
-                  if (e.key === 'Enter' || e.key === 'Tab') {
+                  if ((e.key === 'Enter' || e.key === 'Tab') && !isComposing) {
                     e.preventDefault();
                     applySlashCommand(filteredCommands[slashIndex].cmd);
                     return;
@@ -1824,13 +1997,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     return;
                   }
                 }
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !isComposing) {
                   e.preventDefault();
                   handleSend();
                 }
               }}
               placeholder="描述任务或提出问题，输入 / 选择命令，支持粘贴或拖拽图片/文件..."
-              className="max-h-36 min-h-[44px] w-full resize-none bg-transparent px-1.5 py-1 text-base text-slate-900 placeholder-slate-400 focus:outline-none sm:text-sm dark:text-white dark:placeholder-slate-500"
+              className="max-h-40 min-h-[44px] w-full resize-none overflow-hidden bg-transparent px-1.5 py-1.5 text-base text-slate-900 placeholder-slate-400 focus:outline-none sm:text-sm dark:text-white dark:placeholder-slate-500"
             />
 
             {/* Bottom action bar inside composer */}
@@ -1865,7 +2038,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     setSlashManualOpen(false);
                     setOpenMenu((prev) => (prev === 'model' ? null : 'model'));
                   }}
-                  title={`模型: ${currentModelLabel} · 思考强度: ${currentEffortMeta.label}`}
+                  title={selectionDisplay.fullTitle}
                   className={`flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full border px-2.5 text-xs transition sm:gap-1.5 sm:px-3 ${
                     openMenu === 'model'
                       ? 'border-indigo-400 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
@@ -1873,10 +2046,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   }`}
                 >
                   <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
-                  <span className="min-w-0 truncate font-medium">{currentModelLabel}</span>
-                  <span className="shrink-0 text-slate-400 dark:text-slate-500">
-                    {currentEffortMeta.shortLabel}
+                  <span className="min-w-0 truncate font-medium">
+                    {selectionDisplay.modelName}
                   </span>
+                  {selectionDisplay.effortBadge && (
+                    <span className="shrink-0 rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                      {selectionDisplay.effortBadge}
+                    </span>
+                  )}
                   <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                 </button>
               </div>
@@ -1937,6 +2114,58 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* In-page image lightbox modal */}
+      {lightboxImg && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/85 p-4 backdrop-blur-xs"
+          onClick={() => setLightboxImg(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="图片预览"
+        >
+          <div
+            className="mb-3 flex w-full max-w-4xl items-center justify-between gap-3 rounded-xl bg-slate-900/80 px-3 py-2 text-xs text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="min-w-0 flex-1 truncate font-medium">{lightboxImg.name}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <a
+                href={lightboxImg.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-white transition hover:bg-white/20"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">新标签打开</span>
+              </a>
+              <a
+                href={lightboxImg.url}
+                download={lightboxImg.name}
+                className="flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-white transition hover:bg-white/20"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">下载</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setLightboxImg(null)}
+                aria-label="关闭预览"
+                className="rounded-lg bg-white/10 p-1 text-white transition hover:bg-white/25"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <img
+            src={lightboxImg.url}
+            alt={lightboxImg.name}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
 
       {/* Directory picker modal */}
       <DirPickerModal

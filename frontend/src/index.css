@@ -62,6 +62,18 @@
   border-color: rgba(148, 163, 184, 0.16);
 }
 
+.chat-markdown .code-block-pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.dark .chat-markdown .code-block-pre {
+  background: transparent;
+  border-color: transparent;
+}
+
 .chat-markdown code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.86em;

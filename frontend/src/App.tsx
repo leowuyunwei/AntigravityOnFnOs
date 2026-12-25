@@ -28,8 +28,17 @@ function readInitialTheme(): ThemeMode {
   return 'light';
 }
 
+function readInitialSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem('agy_sidebar_collapsed') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -67,6 +76,14 @@ export default function App() {
       // ignore
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('agy_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
@@ -199,6 +216,18 @@ export default function App() {
       return created;
     } catch {
       return null;
+    }
+  };
+
+  const handleRenameSession = async (id: string, title: string) => {
+    try {
+      const updated = await api.updateSession(id, { title });
+      if (activeSessionIdRef.current === id) {
+        setActiveSession(updated);
+      }
+      await refreshSessionsList();
+    } catch {
+      // ignore
     }
   };
 
@@ -349,7 +378,10 @@ export default function App() {
           setMobileMenuOpen(false);
         }}
         onNewSession={handleNewSession}
+        onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         agyStatus={agyStatus}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -408,6 +440,7 @@ export default function App() {
             settings={settings}
             agyStatus={agyStatus}
             models={models}
+            onRefreshModels={refreshModels}
             onSettingsSaved={setSettings}
             onAgyStatusUpdated={(st) => {
               setAgyStatus(st);

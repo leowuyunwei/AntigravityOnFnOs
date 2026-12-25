@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Globe,
@@ -16,6 +16,8 @@ import {
   RotateCw,
   Share2,
   ArrowLeft,
+  ChevronDown,
+  Sparkles,
 } from 'lucide-react';
 import { api, streamAgyInstall } from '../api/client';
 import type {
@@ -30,10 +32,12 @@ import type {
   WeChatStatus,
 } from '../types';
 import { DirPickerModal } from './DirPickerModal';
+import { ModelEffortMenu } from './ModelEffortMenu';
 import { QQBotSettingsCard } from './QQBotSettingsCard';
 import { WeChatSettingsCard } from './WeChatSettingsCard';
 import { TelegramSettingsCard } from './TelegramSettingsCard';
 import { QQIcon, WeChatIcon, TelegramIcon } from './ChannelIcons';
+import { resolveSelectionDisplay } from '../utils/modelCatalog';
 
 type SettingsTabId = 'cli' | 'remote' | 'channels' | 'proxy' | 'chat' | 'security';
 type RemoteChannelId = 'qqbot' | 'wechat' | 'telegram';
@@ -42,6 +46,7 @@ interface SettingsViewProps {
   settings: AppSettings | null;
   agyStatus: AgyStatus | null;
   models: ModelOption[];
+  onRefreshModels?: () => void;
   onSettingsSaved: (s: AppSettings) => void;
   onAgyStatusUpdated: (st: AgyStatus) => void;
   onGoToTerminal: () => void;
@@ -51,6 +56,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   agyStatus,
   models,
+  onRefreshModels,
   onSettingsSaved,
   onAgyStatusUpdated,
   onGoToTerminal,
@@ -90,6 +96,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const modelMenuAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (
+        modelMenuAnchorRef.current &&
+        !modelMenuAnchorRef.current.contains(e.target as Node)
+      ) {
+        setModelMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [modelMenuOpen]);
+
+  const defaultSelectionDisplay = useMemo(
+    () => resolveSelectionDisplay(form.default_model, form.default_effort, models),
+    [form.default_model, form.default_effort, models]
+  );
 
   const [rcStatus, setRcStatus] = useState<RemoteControlStatus | null>(null);
   const [rcBusy, setRcBusy] = useState(false);
@@ -1062,53 +1100,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="mb-1 block text-xs text-slate-700 dark:text-slate-300">
-                    默认模型（留空使用 CLI 默认）
+                    默认模型与思考强度（留空由 CLI 自动选择）
                   </label>
-                  {models.length > 0 ? (
-                    <select
-                      value={form.default_model}
-                      onChange={(e) => setForm({ ...form, default_model: e.target.value })}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  <div ref={modelMenuAnchorRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setModelMenuOpen((v) => !v)}
+                      title={defaultSelectionDisplay.fullTitle}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                        modelMenuOpen
+                          ? 'border-indigo-500 bg-indigo-50/40 text-slate-900 ring-2 ring-indigo-500/15 dark:border-indigo-500/70 dark:bg-indigo-500/10 dark:text-white'
+                          : 'border-slate-300 bg-white text-slate-900 hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:hover:border-slate-600'
+                      }`}
                     >
-                      <option value="">默认模型 (CLI 自动)</option>
-                      {models.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                      {form.default_model && !models.some((m) => m.id === form.default_model) && (
-                        <option value={form.default_model}>{form.default_model}</option>
-                      )}
-                    </select>
-                  ) : (
-                    <input
-                      type="text"
-                      value={form.default_model}
-                      onChange={(e) => setForm({ ...form, default_model: e.target.value })}
-                      placeholder="例如 gemini-3.8-flash-medium"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
-                    />
-                  )}
-                </div>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                        <span className="truncate font-medium">
+                          {defaultSelectionDisplay.modelName}
+                        </span>
+                        {defaultSelectionDisplay.effortBadge && (
+                          <span className="shrink-0 rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                            {defaultSelectionDisplay.effortBadge}
+                          </span>
+                        )}
+                      </div>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+                          modelMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
 
-                <div>
-                  <label className="mb-1 block text-xs text-slate-700 dark:text-slate-300">
-                    默认思考强度 (--effort)
-                  </label>
-                  <select
-                    value={form.default_effort}
-                    onChange={(e) => setForm({ ...form, default_effort: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  >
-                    <option value="">默认 (CLI 自动)</option>
-                    <option value="low">低 (low)</option>
-                    <option value="medium">中 (medium)</option>
-                    <option value="high">高 (high)</option>
-                    <option value="xhigh">极高 (xhigh)</option>
-                    <option value="max">最大 (max)</option>
-                  </select>
+                    <ModelEffortMenu
+                      open={modelMenuOpen}
+                      placement="bottom"
+                      model={form.default_model}
+                      effort={form.default_effort}
+                      models={models}
+                      onSelect={(nextModel, nextEffort) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          default_model: nextModel,
+                          default_effort: nextEffort,
+                        }))
+                      }
+                      onClose={() => setModelMenuOpen(false)}
+                      onRefreshModels={onRefreshModels}
+                    />
+                  </div>
                 </div>
 
                 <div>

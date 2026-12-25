@@ -91,7 +91,7 @@ function getParentDir(path: string): string {
   return clean.slice(0, idx);
 }
 
-async function copyToClipboard(text: string): Promise<boolean> {
+export async function copyToClipboard(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text);

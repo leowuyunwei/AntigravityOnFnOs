@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   MessageSquare,
   Terminal,
@@ -14,6 +14,10 @@ import {
   X,
   Loader2,
   User,
+  Search,
+  Pencil,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import type { ActiveTab, AgyStatus, CurrentUser, SessionSummary, ThemeMode } from '../types';
 import { WeChatIcon, TelegramIcon } from './ChannelIcons';
@@ -25,7 +29,10 @@ interface SidebarProps {
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
+  onRenameSession: (id: string, title: string) => Promise<void>;
   onDeleteSession: (id: string) => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   agyStatus: AgyStatus | null;
   theme: ThemeMode;
   onToggleTheme: () => void;
@@ -35,6 +42,41 @@ interface SidebarProps {
   isAdmin?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+}
+
+type DateGroupKey = 'today' | 'week' | 'earlier';
+
+const DATE_GROUP_LABELS: Record<DateGroupKey, string> = {
+  today: '今天',
+  week: '最近 7 天',
+  earlier: '更早',
+};
+
+function getSessionDisplayParts(sess: SessionSummary) {
+  const rawTitle = sess.title || '新对话';
+  const isQQSession = sess.channel === 'qq' || rawTitle.startsWith('[QQ] ');
+  const isWeChatSession = sess.channel === 'wechat' || rawTitle.startsWith('[微信] ');
+  const isTelegramSession = sess.channel === 'telegram' || rawTitle.startsWith('[TG] ');
+  const displayTitle = isQQSession
+    ? rawTitle.replace(/^\[QQ\]\s*/, '') || '新对话'
+    : isWeChatSession
+      ? rawTitle.replace(/^\[微信\]\s*/, '') || '新对话'
+      : isTelegramSession
+        ? rawTitle.replace(/^\[TG\]\s*/, '') || '新对话'
+        : rawTitle;
+  return { rawTitle, displayTitle, isQQSession, isWeChatSession, isTelegramSession };
+}
+
+function getDateGroup(iso?: string): DateGroupKey {
+  if (!iso) return 'earlier';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return 'earlier';
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (ts >= todayStart) return 'today';
+  const weekStart = todayStart - 6 * 24 * 60 * 60 * 1000;
+  if (ts >= weekStart) return 'week';
+  return 'earlier';
 }
 
 const QQPenguinIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
@@ -59,7 +101,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeSessionId,
   onSelectSession,
   onNewSession,
+  onRenameSession,
   onDeleteSession,
+  collapsed = false,
+  onToggleCollapse,
   agyStatus,
   theme,
   onToggleTheme,
@@ -70,6 +115,108 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
 }) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const editInputRef = useRef<HTMLInputElement | null>(null);
+  const renameCommittedRef = useRef(false);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  const clearConfirmTimer = () => {
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearConfirmTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (editingId && editInputRef.current) {
+      editInputRef.current.focus();
+      editInputRef.current.select();
+    }
+  }, [editingId]);
+
+  const startRename = (sess: SessionSummary) => {
+    clearConfirmTimer();
+    setConfirmDeleteId(null);
+    renameCommittedRef.current = false;
+    setEditingId(sess.id);
+    setEditingTitle(sess.title || '');
+  };
+
+  const cancelRename = () => {
+    renameCommittedRef.current = true;
+    setEditingId(null);
+    setEditingTitle('');
+  };
+
+  const commitRename = async (sess: SessionSummary) => {
+    if (renameCommittedRef.current) return;
+    renameCommittedRef.current = true;
+    const trimmed = editingTitle.trim();
+    const prev = (sess.title || '').trim();
+    setEditingId(null);
+    setEditingTitle('');
+    if (!trimmed || trimmed === prev) return;
+    await onRenameSession(sess.id, trimmed);
+  };
+
+  const requestDelete = (id: string) => {
+    clearConfirmTimer();
+    setEditingId(null);
+    setConfirmDeleteId(id);
+    confirmTimerRef.current = window.setTimeout(() => {
+      setConfirmDeleteId((cur) => (cur === id ? null : cur));
+      confirmTimerRef.current = null;
+    }, 3500);
+  };
+
+  const cancelDelete = () => {
+    clearConfirmTimer();
+    setConfirmDeleteId(null);
+  };
+
+  const confirmDelete = (id: string) => {
+    clearConfirmTimer();
+    setConfirmDeleteId(null);
+    onDeleteSession(id);
+  };
+
+  const groupedSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = q
+      ? sessions.filter((sess) => {
+          const { rawTitle, displayTitle } = getSessionDisplayParts(sess);
+          return (
+            displayTitle.toLowerCase().includes(q) ||
+            rawTitle.toLowerCase().includes(q) ||
+            (sess.workspace || '').toLowerCase().includes(q)
+          );
+        })
+      : sessions;
+
+    const groups: Record<DateGroupKey, SessionSummary[]> = {
+      today: [],
+      week: [],
+      earlier: [],
+    };
+    for (const sess of filtered) {
+      groups[getDateGroup(sess.updated_at || sess.created_at)].push(sess);
+    }
+
+    return (['today', 'week', 'earlier'] as DateGroupKey[])
+      .filter((key) => groups[key].length > 0)
+      .map((key) => ({ key, label: DATE_GROUP_LABELS[key], items: groups[key] }));
+  }, [sessions, searchQuery]);
+
   const sidebarBody = (
     <aside className="flex h-full w-72 max-w-[82vw] shrink-0 flex-col border-r border-slate-200 bg-white lg:w-64 dark:border-slate-800/90 dark:bg-slate-900/95">
       {/* Brand */}
@@ -83,6 +230,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 原生工作台</div>
         </div>
+        {onToggleCollapse && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="收起侧栏"
+            aria-label="收起侧栏"
+            className="hidden rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 lg:flex dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
         <button
           onClick={onCloseMobile}
           aria-label="关闭菜单"
@@ -169,79 +327,186 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      <div className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-1.5">
+      {sessions.length > 0 && (
+        <div className="px-2.5 pb-1">
+          <div className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索会话或目录..."
+              aria-label="搜索历史会话"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-7 pl-8 text-xs text-slate-700 placeholder-slate-400 transition focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:placeholder-slate-500 dark:focus:border-indigo-500/60"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="清除搜索"
+                className="absolute right-2 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 space-y-2.5 overflow-y-auto px-2.5 py-1.5">
         {sessions.length === 0 ? (
           <div className="px-2 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
             暂无历史会话
           </div>
+        ) : groupedSessions.length === 0 ? (
+          <div className="px-2 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
+            未找到匹配的会话
+          </div>
         ) : (
-          sessions.map((sess) => {
-            const isSelected = activeTab === 'chat' && sess.id === activeSessionId;
-            const rawTitle = sess.title || '新对话';
-            const isQQSession = sess.channel === 'qq' || rawTitle.startsWith('[QQ] ');
-            const isWeChatSession = sess.channel === 'wechat' || rawTitle.startsWith('[微信] ');
-            const isTelegramSession = sess.channel === 'telegram' || rawTitle.startsWith('[TG] ');
-            const displayTitle = isQQSession
-              ? rawTitle.replace(/^\[QQ\]\s*/, '') || '新对话'
-              : isWeChatSession
-                ? rawTitle.replace(/^\[微信\]\s*/, '') || '新对话'
-                : isTelegramSession
-                  ? rawTitle.replace(/^\[TG\]\s*/, '') || '新对话'
-                  : rawTitle;
-            return (
-              <div
-                key={sess.id}
-                onClick={() => {
-                  onSelectSession(sess.id);
-                  onSelectTab('chat');
-                }}
-                className={`group flex cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs transition ${
-                  isSelected
-                    ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
-                    : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50 dark:hover:text-slate-200'
-                }`}
-              >
-                <div className="min-w-0 flex-1 pr-2">
-                  <div className="flex items-center gap-1.5">
-                    {isQQSession && (
-                      <span title="QQ 机器人会话" className="shrink-0">
-                        <QQPenguinIcon className="h-3.5 w-3.5" />
-                      </span>
-                    )}
-                    {isWeChatSession && (
-                      <span title="微信通道会话" className="shrink-0">
-                        <WeChatIcon className="h-3.5 w-3.5" />
-                      </span>
-                    )}
-                    {isTelegramSession && (
-                      <span title="Telegram 通道会话" className="shrink-0">
-                        <TelegramIcon className="h-3.5 w-3.5" />
-                      </span>
-                    )}
-                    <div className="truncate font-medium">{displayTitle}</div>
-                    {sess.running && (
-                      <span title="任务正在后台运行" className="shrink-0 text-indigo-500 dark:text-indigo-400">
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      </span>
-                    )}
-                  </div>
-                  <div className="truncate text-[10px] text-slate-400 dark:text-slate-500">
-                    {sess.workspace}
-                  </div>
-                </div>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteSession(sess.id);
-                  }}
-                  title="删除会话"
-                  className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-500 md:opacity-0 md:group-hover:opacity-100"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+          groupedSessions.map((group) => (
+            <div key={group.key} className="space-y-0.5">
+              <div className="px-2 pb-0.5 text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                {group.label}
               </div>
-            );
-          })
+              {group.items.map((sess) => {
+                const isSelected = activeTab === 'chat' && sess.id === activeSessionId;
+                const { displayTitle, isQQSession, isWeChatSession, isTelegramSession } =
+                  getSessionDisplayParts(sess);
+                const isEditing = editingId === sess.id;
+                const isConfirmingDelete = confirmDeleteId === sess.id;
+
+                return (
+                  <div
+                    key={sess.id}
+                    onClick={() => {
+                      if (isEditing || isConfirmingDelete) return;
+                      onSelectSession(sess.id);
+                      onSelectTab('chat');
+                    }}
+                    className={`group flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition ${
+                      isSelected
+                        ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
+                        : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 pr-1">
+                      {isEditing ? (
+                        <input
+                          ref={editInputRef}
+                          type="text"
+                          value={editingTitle}
+                          onChange={(e) => setEditingTitle(e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                          onBlur={() => {
+                            void commitRename(sess);
+                          }}
+                          onKeyDown={(e) => {
+                            const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+                            if (e.key === 'Enter' && !isComposing) {
+                              e.preventDefault();
+                              void commitRename(sess);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelRename();
+                            }
+                          }}
+                          className="w-full rounded-lg border border-indigo-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 focus:outline-none dark:border-indigo-500 dark:bg-slate-950 dark:text-white"
+                        />
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          {isQQSession && (
+                            <span title="QQ 机器人会话" className="shrink-0">
+                              <QQPenguinIcon className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                          {isWeChatSession && (
+                            <span title="微信通道会话" className="shrink-0">
+                              <WeChatIcon className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                          {isTelegramSession && (
+                            <span title="Telegram 通道会话" className="shrink-0">
+                              <TelegramIcon className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                          <div
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              startRename(sess);
+                            }}
+                            title="双击重命名"
+                            className="truncate font-medium"
+                          >
+                            {displayTitle}
+                          </div>
+                          {sess.running && (
+                            <span
+                              title="任务正在后台运行"
+                              className="shrink-0 text-indigo-500 dark:text-indigo-400"
+                            >
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="truncate text-[10px] text-slate-400 dark:text-slate-500">
+                        {sess.workspace}
+                      </div>
+                    </div>
+
+                    {!isEditing &&
+                      (isConfirmingDelete ? (
+                        <div
+                          className="flex shrink-0 items-center gap-1"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => confirmDelete(sess.id)}
+                            className="rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white transition hover:bg-rose-500"
+                          >
+                            确认
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cancelDelete}
+                            title="取消删除"
+                            className="rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:group-hover:opacity-100">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startRename(sess);
+                            }}
+                            title="重命名会话"
+                            className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              requestDelete(sess.id);
+                            }}
+                            title="删除会话"
+                            className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-500"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                );
+              })}
+            </div>
+          ))
         )}
       </div>
 
@@ -313,10 +578,110 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </aside>
   );
 
+  const collapsedRail = (
+    <aside className="hidden h-full w-14 shrink-0 flex-col items-center border-r border-slate-200 bg-white py-3 lg:flex dark:border-slate-800/90 dark:bg-slate-900/95">
+      <button
+        type="button"
+        onClick={onToggleCollapse}
+        title="展开侧栏"
+        aria-label="展开侧栏"
+        className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+      >
+        <PanelLeftOpen className="h-4 w-4" />
+      </button>
+
+      <button
+        type="button"
+        onClick={onNewSession}
+        title="新建对话"
+        aria-label="新建对话"
+        className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs transition hover:bg-indigo-500"
+      >
+        <Plus className="h-4 w-4" />
+      </button>
+
+      <nav className="flex flex-col items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onSelectTab('chat')}
+          title="Web Chat 对话"
+          aria-label="Web Chat 对话"
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
+            activeTab === 'chat'
+              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
+              : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+          }`}
+        >
+          <MessageSquare className="h-4 w-4" />
+        </button>
+
+        {isAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => onSelectTab('terminal')}
+              title="内置 Web 终端"
+              aria-label="内置 Web 终端"
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
+                activeTab === 'terminal'
+                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+              }`}
+            >
+              <Terminal className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectTab('settings')}
+              title="设置中心"
+              aria-label="设置中心"
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
+                activeTab === 'settings'
+                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </>
+        )}
+      </nav>
+
+      <div className="mt-auto flex flex-col items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={theme === 'light' ? '深色模式' : '浅色模式'}
+          aria-label={theme === 'light' ? '深色模式' : '浅色模式'}
+          className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+        >
+          {theme === 'light' ? (
+            <Moon className="h-4 w-4" />
+          ) : (
+            <Sun className="h-4 w-4 text-amber-400" />
+          )}
+        </button>
+
+        {!authDisabled && (
+          <button
+            type="button"
+            onClick={onLogout}
+            title="锁定"
+            aria-label="锁定"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+    </aside>
+  );
+
   return (
     <>
       {/* Desktop persistent sidebar (>= 1024px) */}
-      <div className="hidden h-full lg:flex">{sidebarBody}</div>
+      {collapsed ? collapsedRail : <div className="hidden h-full lg:flex">{sidebarBody}</div>}
 
       {/* Mobile / narrow-window slide-over drawer (< 1024px) */}
       {mobileOpen && (
