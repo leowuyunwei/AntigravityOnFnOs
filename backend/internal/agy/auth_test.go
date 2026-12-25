@@ -193,7 +193,7 @@ func TestGetStatusAuthAndVersionCaching(t *testing.T) {
 
 	counterFile := filepath.Join(t.TempDir(), "calls.log")
 	fakeBin := filepath.Join(mgr.cfgStore.Paths().BinDir, "agy")
-	script := "#!/bin/sh\necho \"$*\" >> " + counterFile + "\n" +
+	script := "#!/bin/sh\necho \"$*\" >> '" + counterFile + "'\n" +
 		"if [ \"$1\" = \"--version\" ]; then echo \"1.6.4\"; exit 0; fi\n" +
 		"if [ \"$1\" = \"login\" ] && [ \"$2\" = \"--status\" ]; then echo \"Signed in\"; exit 0; fi\n" +
 		"exit 1\n"
@@ -202,6 +202,7 @@ func TestGetStatusAuthAndVersionCaching(t *testing.T) {
 	}
 	if err := mgr.cfgStore.Update(func(c *config.Config) {
 		c.AgyBinaryPath = fakeBin
+		c.HTTPProxy = "http://127.0.0.1:1"
 	}); err != nil {
 		t.Fatal(err)
 	}

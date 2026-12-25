@@ -339,7 +339,9 @@ func (b *bridge) presentPermissionPrompt(ctx context.Context, client *Client, co
 			delete(b.approvals, convKey)
 		}
 		b.mu.Unlock()
-		_ = b.mgr.agyMgr.ResolvePermission(pr.SessionID, pr.RequestID, agy.PermissionDecision{Cancelled: true})
+		if b.mgr != nil && b.mgr.agyMgr != nil {
+			_ = b.mgr.agyMgr.ResolvePermission(pr.SessionID, pr.RequestID, agy.PermissionDecision{Cancelled: true})
+		}
 	}
 
 	// Use action.type=2 (enter: true) because QQ Open Platform requires a public HTTPS Webhook URL

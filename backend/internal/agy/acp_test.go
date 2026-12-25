@@ -267,7 +267,10 @@ def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
 
-for line in sys.stdin:
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
     msg = json.loads(line)
     method = msg.get("method")
     req_id = msg.get("id")
@@ -276,6 +279,8 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
     elif method in ("session/new", "session/resume", "session/load"):
         send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "s-extra"}})
+    elif method in ("session/set_mode", "session/set_model", "session/set_config_option"):
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
     elif method == "session/prompt":
         prompt_text = ((params.get("prompt") or [{}])[0]).get("text", "")
         if prompt_text == "crash":
