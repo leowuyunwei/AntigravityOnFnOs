@@ -524,12 +524,16 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey 
 			"Antigravity for fnOS Telegram 通道可用命令：",
 			"/new - 开启新对话",
 			"/status - 查看当前会话配置",
-			"/model <模型名> - 切换模型",
-			"/effort <low|medium|high|xhigh|max> - 调整思考强度",
+			"/usage - 查看模型配额剩余情况",
+			"/model [序号|模型名|default] - 查看或切换模型",
+			"/effort <default|low|medium|high|xhigh|max> - 调整思考强度",
 			"/mode <default|accept-edits|plan|bypass> - 切换权限模式",
 			"/workspace <路径> - 切换工作区目录",
 			"/stop - 中止当前执行中的任务",
 		}, "\n"))
+	case "/usage":
+		rep := b.mgr.agyMgr.GetUsage(ctx, false)
+		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, agy.FormatUsageText(rep))
 	case "/stop":
 		b.mu.Lock()
 		t := b.turns[convKey]
@@ -548,6 +552,9 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey 
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "当前会话正在执行任务，请先发送 /stop 停止后再开启新会话。")
 			return
 		}
+		if oldSid := b.mgr.getConversationSession(convKey); oldSid != "" {
+			b.mgr.agyMgr.CloseSession(oldSid)
+		}
 		b.mgr.setConversationSession(convKey, "")
 		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "已重置会话，下一条消息将开启新对话。")
 	case "/status":
@@ -563,22 +570,55 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey 
 			nonEmpty(sess.Effort, "默认"),
 			nonEmpty(sess.PermissionMode, "default"),
 		))
-	case "/model":
+	case "/model", "/models":
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)
 		if err != nil {
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "更新失败："+err.Error())
 			return
 		}
-		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.Model = arg })
-		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "模型已切换为："+nonEmpty(arg, "默认"))
+		if arg == "" || cmd == "/models" {
+			models, listErr := b.mgr.agyMgr.ListModels(ctx)
+			var lines []string
+			lines = append(lines, "当前模型："+nonEmpty(sess.Model, "默认"))
+			if listErr == nil && len(models) > 0 {
+				lines = append(lines, "", "可用模型：")
+				for i, m := range models {
+					lines = append(lines, fmt.Sprintf("%d. %s", i+1, m.ID))
+				}
+				lines = append(lines, "", "切换用法：/model <序号或模型ID> 或 /model default")
+			} else {
+				lines = append(lines, "切换用法：/model <模型ID> 或 /model default")
+			}
+			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, strings.Join(lines, "\n"))
+			return
+		}
+		newModel := arg
+		if strings.EqualFold(newModel, "default") || newModel == "--default" {
+			newModel = ""
+		} else if idx, convErr := strconv.Atoi(newModel); convErr == nil && idx >= 1 {
+			if models, listErr := b.mgr.agyMgr.ListModels(ctx); listErr == nil && idx <= len(models) {
+				newModel = models[idx-1].ID
+			}
+		}
+		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.Model = newModel })
+		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "模型已切换为："+nonEmpty(newModel, "默认"))
 	case "/effort":
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)
 		if err != nil {
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "更新失败："+err.Error())
 			return
 		}
-		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.Effort = arg })
-		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "思考强度已切换为："+nonEmpty(arg, "默认"))
+		if arg == "" {
+			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "当前思考强度："+nonEmpty(sess.Effort, "默认")+"\n可选值：default | low | medium | high | xhigh | max")
+			return
+		}
+		effort, ok := agy.NormalizeEffort(arg)
+		if !ok {
+			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "无效的思考强度，可选：default | low | medium | high | xhigh | max")
+			return
+		}
+		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.Effort = effort })
+		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "思考强度已切换为："+nonEmpty(effort, "默认"))
 	case "/mode":
 		if arg == "" {
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "用法：/mode default | accept-edits | plan | bypass")

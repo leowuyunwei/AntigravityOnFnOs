@@ -181,3 +181,45 @@ func TestUsageAndModelsCaching(t *testing.T) {
 		t.Fatalf("expected force refresh models to invoke CLI twice, got %d", got)
 	}
 }
+
+func TestFormatUsageTextAndNormalizeEffort(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"", "", true},
+		{"default", "", true},
+		{"CLEAR", "", true},
+		{" High ", "high", true},
+		{"xhigh", "xhigh", true},
+		{"invalid", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeEffort(tc.in)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("NormalizeEffort(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	txt := FormatUsageText(UsageReport{
+		Available: true,
+		Groups: []QuotaGroup{
+			{
+				Name: "Gemini Models",
+				Buckets: []QuotaBucket{
+					{Window: "5h", RemainingPercent: 18},
+					{Window: "weekly", RemainingPercent: 75},
+				},
+			},
+		},
+	})
+	if !strings.Contains(txt, "Gemini Models") || !strings.Contains(txt, "5小时剩余 18%") || !strings.Contains(txt, "本周剩余 75%") {
+		t.Fatalf("unexpected FormatUsageText output:\n%s", txt)
+	}
+
+	errTxt := FormatUsageText(UsageReport{Available: false, Error: "网络超时"})
+	if !strings.Contains(errTxt, "网络超时") {
+		t.Fatalf("expected error detail in FormatUsageText, got %q", errTxt)
+	}
+}

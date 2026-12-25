@@ -665,12 +665,18 @@ func (b *bridge) handleSlashCommand(ctx context.Context, client *Client, convKey
 			"直接发送文字、图片或文件即可对话（与 Web Chat 共享会话）。",
 			"/new [标题]  开启全新会话",
 			"/status  查看连接状态与当前会话信息",
+			"/usage  查看模型配额剩余情况",
 			"/workspace [路径]  查看或切换当前会话工作区",
 			"/model [模型ID]  列出可用模型或切换当前会话模型",
+			"/effort [default|low|medium|high|xhigh|max]  查看或切换思考强度",
 			"/permission [default|accept-edits|plan|bypass]  查看或切换权限模式",
 			"/stop  中止当前正在执行的任务",
 			"/help  显示本帮助",
 		}, "\n"))
+
+	case "/usage":
+		rep := b.mgr.agyMgr.GetUsage(ctx, false)
+		reply(agy.FormatUsageText(rep))
 
 	case "/stop", "/cancel":
 		b.mu.Lock()
@@ -728,6 +734,7 @@ func (b *bridge) handleSlashCommand(ctx context.Context, client *Client, convKey
 					"当前会话："+sess.Title+" ("+sess.ID+")",
 					"工作区："+sess.Workspace,
 					"模型："+firstNonEmpty(sess.Model, "默认"),
+					"思考强度："+firstNonEmpty(sess.Effort, "默认"),
 					"权限模式："+firstNonEmpty(sess.PermissionMode, "default"),
 					fmt.Sprintf("消息数：%d", len(sess.Messages)),
 				)
@@ -808,6 +815,29 @@ func (b *bridge) handleSlashCommand(ctx context.Context, client *Client, convKey
 			return
 		}
 		reply("已切换当前会话模型为：" + firstNonEmpty(newModel, "默认"))
+
+	case "/effort":
+		sess, err := b.getOrCreateSession(convKey, cfg, "", false)
+		if err != nil {
+			reply("获取会话失败：" + err.Error())
+			return
+		}
+		if arg == "" {
+			reply("当前思考强度：" + firstNonEmpty(sess.Effort, "默认") + "\n可选值：default | low | medium | high | xhigh | max")
+			return
+		}
+		effort, ok := agy.NormalizeEffort(arg)
+		if !ok {
+			reply("无效的思考强度，可选：default | low | medium | high | xhigh | max")
+			return
+		}
+		if _, err := b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) {
+			cur.Effort = effort
+		}); err != nil {
+			reply("切换思考强度失败：" + err.Error())
+			return
+		}
+		reply("已切换当前会话思考强度为：" + firstNonEmpty(effort, "默认"))
 
 	case "/permission", "/perm":
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)

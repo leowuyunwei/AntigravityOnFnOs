@@ -362,3 +362,86 @@ func cloneUsageReport(in UsageReport) UsageReport {
 	}
 	return out
 }
+
+// NormalizeEffort validates and normalizes user-supplied reasoning effort strings.
+func NormalizeEffort(raw string) (string, bool) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "default", "clear", "reset":
+		return "", true
+	case "low", "medium", "high", "xhigh", "max":
+		return v, true
+	default:
+		return "", false
+	}
+}
+
+// FormatUsageText formats a UsageReport into concise Chinese text suitable for bot channels.
+func FormatUsageText(rep UsageReport) string {
+	if !rep.Available || len(rep.Groups) == 0 {
+		if strings.TrimSpace(rep.Error) != "" {
+			return "暂时无法查询模型额度：" + strings.TrimSpace(rep.Error)
+		}
+		return "暂时无法查询模型额度，请确认 agy 已登录且网络正常。"
+	}
+	var sb strings.Builder
+	sb.WriteString("模型配额剩余情况：")
+	for _, grp := range rep.Groups {
+		sb.WriteString("\n\n【")
+		sb.WriteString(grp.Name)
+		sb.WriteString("】")
+		for _, b := range grp.Buckets {
+			label := b.Name
+			switch b.Window {
+			case "5h":
+				label = "5小时"
+			case "weekly":
+				label = "本周"
+			default:
+				if strings.TrimSpace(label) == "" {
+					label = "额度"
+				}
+			}
+			sb.WriteString(fmt.Sprintf("\n- %s剩余 %d%%", label, b.RemainingPercent))
+			if reset := formatUsageResetCN(b.ResetTime); reset != "" {
+				sb.WriteString("（")
+				sb.WriteString(reset)
+				sb.WriteString("）")
+			}
+		}
+	}
+	return sb.String()
+}
+
+func formatUsageResetCN(iso string) string {
+	iso = strings.TrimSpace(iso)
+	if iso == "" {
+		return "满额可用"
+	}
+	ts, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		return ""
+	}
+	diff := time.Until(ts)
+	if diff <= 0 {
+		return "即将重置"
+	}
+	totalMins := int((diff + time.Minute - 1) / time.Minute)
+	if totalMins < 60 {
+		return fmt.Sprintf("%d分钟后重置", totalMins)
+	}
+	hours := totalMins / 60
+	mins := totalMins % 60
+	if hours < 24 {
+		if mins > 0 {
+			return fmt.Sprintf("%d小时%d分后重置", hours, mins)
+		}
+		return fmt.Sprintf("%d小时后重置", hours)
+	}
+	days := hours / 24
+	remHours := hours % 24
+	if remHours > 0 {
+		return fmt.Sprintf("%d天%d小时后重置", days, remHours)
+	}
+	return fmt.Sprintf("%d天后重置", days)
+}
