@@ -268,6 +268,10 @@ export const api = {
     request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  clearArchivedSessions: () =>
+    request<{ ok: boolean; deleted: number }>('/api/sessions?archived=true', {
+      method: 'DELETE',
+    }),
   cancelSession: (id: string) =>
     request<{ ok: boolean; cancelled: boolean }>(`/api/sessions/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',

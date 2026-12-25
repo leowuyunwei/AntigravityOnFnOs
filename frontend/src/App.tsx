@@ -380,6 +380,34 @@ export default function App() {
     [refreshSessionsList]
   );
 
+  const handleClearArchived = useCallback(async () => {
+    const seq = ++selectSeqRef.current;
+    try {
+      await api.clearArchivedSessions();
+      if (selectSeqRef.current !== seq) return;
+      setArchivedCount(0);
+      if (sessionFilterRef.current === 'archived') {
+        setSessions([]);
+        setActiveSession(null);
+      } else {
+        await refreshSessionsList();
+      }
+    } catch {
+      // ignore
+    }
+  }, [refreshSessionsList]);
+
+  const handleQuickSearch = useCallback(() => {
+    setSidebarCollapsed(false);
+    if (window.innerWidth < 1024) {
+      setMobileMenuOpen(true);
+    }
+    requestAnimationFrame(() => {
+      sidebarSearchRef.current?.focus();
+      sidebarSearchRef.current?.select();
+    });
+  }, []);
+
   const handleDeleteSession = async (id: string) => {
     const seq = ++selectSeqRef.current;
     try {
@@ -533,6 +561,8 @@ export default function App() {
         onChangeSessionFilter={handleChangeSessionFilter}
         onArchiveSession={handleArchiveSession}
         onPinSession={handlePinSession}
+        onClearArchived={handleClearArchived}
+        onQuickSearch={handleQuickSearch}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         agyStatus={agyStatus}

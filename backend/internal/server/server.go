@@ -144,6 +144,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/sessions", s.requireAuth(s.handleListSessions))
 	s.mux.HandleFunc("POST /api/sessions", s.requireAuth(s.handleCreateSession))
+	s.mux.HandleFunc("DELETE /api/sessions", s.requireAuth(s.handleClearArchivedSessions))
 	s.mux.HandleFunc("GET /api/sessions/{id}", s.requireAuth(s.handleGetSession))
 	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.requireAuth(s.handleUpdateSession))
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.requireAuth(s.handleDeleteSession))
@@ -902,6 +903,28 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cleanupSessionUploads(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleClearArchivedSessions(w http.ResponseWriter, r *http.Request) {
+	archivedParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("archived")))
+	if archivedParam != "true" && archivedParam != "1" {
+		writeError(w, http.StatusBadRequest, "必须指定 archived=true 才能批量清空归档会话")
+		return
+	}
+	user := s.currentUser(r)
+	targets := s.sessStore.ListFiltered(func(sess *session.Session) bool {
+		return canAccessSession(user, sess) && sess.Archived
+	})
+	deleted := 0
+	for _, sum := range targets {
+		s.runMgr.Cancel(sum.ID)
+		s.agyMgr.CloseSession(sum.ID)
+		if err := s.sessStore.Delete(sum.ID); err == nil {
+			s.cleanupSessionUploads(sum.ID)
+			deleted++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 }
 
 func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {

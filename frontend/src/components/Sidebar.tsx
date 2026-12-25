@@ -41,6 +41,8 @@ interface SidebarProps {
   onChangeSessionFilter?: (filter: 'active' | 'archived') => void;
   onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
   onPinSession?: (id: string, pinned: boolean) => Promise<void>;
+  onClearArchived?: () => Promise<void>;
+  onQuickSearch?: () => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   agyStatus: AgyStatus | null;
@@ -123,6 +125,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onChangeSessionFilter,
   onArchiveSession,
   onPinSession,
+  onClearArchived,
+  onQuickSearch,
   collapsed = false,
   onToggleCollapse,
   agyStatus,
@@ -143,6 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmClearArchived, setConfirmClearArchived] = useState(false);
 
   const editInputRef = useRef<HTMLInputElement | null>(null);
   const renameCommittedRef = useRef(false);
@@ -360,11 +365,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {onChangeSessionFilter && (
-        <div className="px-2.5 pb-1.5">
+        <div className="space-y-1.5 px-2.5 pb-1.5">
           <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5 text-[11px] font-medium dark:border-slate-800 dark:bg-slate-950/70">
             <button
               type="button"
-              onClick={() => onChangeSessionFilter('active')}
+              onClick={() => {
+                setConfirmClearArchived(false);
+                onChangeSessionFilter('active');
+              }}
               className={`rounded-lg py-1 transition ${
                 sessionFilter === 'active'
                   ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
@@ -390,6 +398,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </button>
           </div>
+          {sessionFilter === 'archived' && sessions.length > 0 && onClearArchived && (
+            <div className="flex items-center justify-end gap-1.5 px-0.5 text-[11px]">
+              {confirmClearArchived ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearArchived(false)}
+                    className="rounded-md px-2 py-0.5 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClearArchived(false);
+                      void onClearArchived();
+                    }}
+                    className="rounded-md bg-rose-600 px-2 py-0.5 font-medium text-white transition hover:bg-rose-500"
+                  >
+                    确认清空 ({sessions.length})
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearArchived(true)}
+                  className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-rose-500 transition hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>清空归档</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -521,10 +563,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           )}
                         </div>
                       )}
-                      <div className="truncate text-[10px] text-slate-400 dark:text-slate-500">
-                        {workspaceScoped
-                          ? sess.workspace_label || workspaceRootName || ''
-                          : sess.workspace}
+                      <div
+                        title={`${
+                          workspaceScoped
+                            ? sess.workspace_label || workspaceRootName || ''
+                            : sess.workspace
+                        } · ${sess.message_count} 条消息`}
+                        className="flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500"
+                      >
+                        <span className="min-w-0 truncate">
+                          {workspaceScoped
+                            ? sess.workspace_label || workspaceRootName || ''
+                            : sess.workspace}
+                        </span>
+                        {sess.message_count > 0 && (
+                          <span className="shrink-0 tabular-nums">· {sess.message_count}条</span>
+                        )}
                       </div>
                     </div>
 
@@ -730,12 +784,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <button
         type="button"
         onClick={onNewSession}
-        title="新建对话"
+        title="新建对话 (Ctrl/Cmd+Shift+N)"
         aria-label="新建对话"
-        className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs transition hover:bg-indigo-500"
+        className="mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs transition hover:bg-indigo-500"
       >
         <Plus className="h-4 w-4" />
       </button>
+
+      {onQuickSearch && (
+        <button
+          type="button"
+          onClick={onQuickSearch}
+          title="搜索会话 (Ctrl/Cmd+K)"
+          aria-label="搜索会话"
+          className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+        >
+          <Search className="h-4 w-4" />
+        </button>
+      )}
 
       <nav className="flex flex-col items-center gap-1.5">
         <button

@@ -86,10 +86,49 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [fontSize, setFontSize] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('agy_term_font_size'));
+      if (saved >= 10 && saved <= 20) return saved;
+    } catch {
+      // ignore
+    }
+    return window.innerWidth < 768 ? 12 : 13.5;
+  });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const manualWorkspaceRef = useRef(Boolean(launchRequest?.workspace));
+
+  useEffect(() => {
+    if (!manualWorkspaceRef.current && settings?.default_workspace) {
+      setWorkspace(settings.default_workspace);
+    }
+  }, [settings?.default_workspace]);
+
+  // Dynamically update xterm font size without reconnecting PTY
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('agy_term_font_size', String(fontSize));
+    } catch {
+      // ignore
+    }
+    const term = termRef.current;
+    const fitAddon = fitAddonRef.current;
+    if (!term) return;
+    term.options.fontSize = fontSize;
+    try {
+      fitAddon?.fit();
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      }
+    } catch {
+      // ignore resize race
+    }
+  }, [fontSize]);
 
   // Dynamically update xterm palette when user toggles global theme without reconnecting PTY
   useEffect(() => {
@@ -106,7 +145,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     if (lastHandledNonceRef.current === launchRequest.nonce) return;
     lastHandledNonceRef.current = launchRequest.nonce;
     setMode(launchRequest.mode);
-    if (launchRequest.workspace) setWorkspace(launchRequest.workspace);
+    if (launchRequest.workspace) {
+      manualWorkspaceRef.current = true;
+      setWorkspace(launchRequest.workspace);
+    }
     setConversationId(launchRequest.conversationId || '');
     setReconnectNonce((n) => n + 1);
   }, [launchRequest?.nonce]);
@@ -114,10 +156,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   useEffect(() => {
     if (!containerRef.current) return;
 
-    const isMobile = window.innerWidth < 768;
     const term = new XTerm({
       cursorBlink: true,
-      fontSize: isMobile ? 12 : 13.5,
+      fontSize,
       fontFamily:
         'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
       theme: theme === 'dark' ? DARK_XTERM_THEME : LIGHT_XTERM_THEME,
@@ -132,6 +173,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     fitAddon.fit();
 
     termRef.current = term;
+    fitAddonRef.current = fitAddon;
 
     let disposed = false;
 
@@ -163,6 +205,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           setConnState('connected');
           term.clear();
           fitAddon.fit();
+          term.focus();
           ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
         };
 
@@ -228,6 +271,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       wsRef.current = null;
       term.dispose();
       termRef.current = null;
+      fitAddonRef.current = null;
     };
   }, [mode, workspace, conversationId, reconnectNonce]);
 
@@ -330,6 +374,23 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           </span>
 
           <button
+            onClick={() => setFontSize((s) => Math.max(10, s - 1))}
+            disabled={fontSize <= 10}
+            title="缩小字体"
+            className="hidden rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-40 sm:inline-flex dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            A-
+          </button>
+          <button
+            onClick={() => setFontSize((s) => Math.min(20, s + 1))}
+            disabled={fontSize >= 20}
+            title="放大字体"
+            className="hidden rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-40 sm:inline-flex dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            A+
+          </button>
+
+          <button
             onClick={() => termRef.current?.clear()}
             title="清屏"
             className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:px-2.5 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
@@ -373,6 +434,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           { label: 'Esc', data: '\x1b' },
           { label: 'Tab', data: '\t' },
           { label: 'Ctrl+C', data: '\x03' },
+          { label: 'Ctrl+D', data: '\x04' },
+          { label: 'Ctrl+L', data: '\x0c' },
           { label: '↑', data: '\x1b[A' },
           { label: '↓', data: '\x1b[B' },
           { label: '←', data: '\x1b[D' },
@@ -387,6 +450,20 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             {k.label}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const txt = await navigator.clipboard.readText();
+              if (txt) sendKey(txt);
+            } catch {
+              // ignore clipboard permission error
+            }
+          }}
+          className="shrink-0 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 active:bg-indigo-600 active:text-white dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
+        >
+          粘贴
+        </button>
       </div>
 
       <DirPickerModal
@@ -395,6 +472,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         initialPath={workspace}
         onClose={() => setPickerOpen(false)}
         onSelect={(chosen) => {
+          manualWorkspaceRef.current = true;
           setWorkspace(chosen);
           setPickerOpen(false);
         }}

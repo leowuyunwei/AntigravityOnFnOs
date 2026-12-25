@@ -129,3 +129,49 @@ func TestSessionPinningSortAndArchiveClearsPin(t *testing.T) {
 		t.Fatalf("expected archive to clear pinned, got %+v", archived.Session)
 	}
 }
+
+func TestClearArchivedSessionsSafetyAndIsolation(t *testing.T) {
+	_, ts, cookie := setupUserTestServer(t, true)
+	bobActive := createSessionAsUser(t, ts.URL, cookie, "1001", "bob", "false", "Bob-Active")
+	bobArch := createSessionAsUser(t, ts.URL, cookie, "1001", "bob", "false", "Bob-Arch")
+	carolArch := createSessionAsUser(t, ts.URL, cookie, "1002", "carol", "false", "Carol-Arch")
+
+	r := doUserReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+bobArch.ID, cookie, "1001", "bob", "false", `{"archived":true}`)
+	_ = r.Body.Close()
+	r = doUserReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+carolArch.ID, cookie, "1002", "carol", "false", `{"archived":true}`)
+	_ = r.Body.Close()
+
+	// Safety guard: missing ?archived=true must return 400.
+	r = doUserReq(t, http.MethodDelete, ts.URL+"/api/sessions", cookie, "1001", "bob", "false", "")
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 without archived=true, got %d", r.StatusCode)
+	}
+
+	// Bob clears his archived sessions -> deletes only bobArch.
+	r = doUserReq(t, http.MethodDelete, ts.URL+"/api/sessions?archived=true", cookie, "1001", "bob", "false", "")
+	var out struct {
+		OK      bool `json:"ok"`
+		Deleted int  `json:"deleted"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&out)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK || !out.OK || out.Deleted != 1 {
+		t.Fatalf("unexpected clear archived response: code=%d out=%+v", r.StatusCode, out)
+	}
+
+	// Bob's active session remains intact; Carol's archived session remains intact.
+	bobList := listSessionsAsUser(t, ts.URL, cookie, "1001", "bob", "false")
+	if len(bobList) != 1 || bobList[0].ID != bobActive.ID {
+		t.Fatalf("expected bobActive intact, got %+v", bobList)
+	}
+	r = doUserReq(t, http.MethodGet, ts.URL+"/api/sessions?archived=true", cookie, "1002", "carol", "false", "")
+	var carolResp struct {
+		Sessions []session.Summary `json:"sessions"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&carolResp)
+	_ = r.Body.Close()
+	if len(carolResp.Sessions) != 1 || carolResp.Sessions[0].ID != carolArch.ID {
+		t.Fatalf("expected carolArch intact, got %+v", carolResp.Sessions)
+	}
+}
