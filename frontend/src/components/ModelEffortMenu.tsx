@@ -56,7 +56,7 @@ const QuotaBucketsCard: React.FC<{ group: QuotaGroup }> = ({ group }) => {
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
               <div
-                className={`h-full rounded-full transition-all ${tone.bar}`}
+                className={`h-full rounded-full transition-all duration-300 ${tone.bar}`}
                 style={{ width: `${Math.max(0, Math.min(100, bucket.remaining_percent))}%` }}
               />
             </div>
@@ -383,7 +383,7 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
     >
       {/* Desktop: Level 1 panel + Level 2 cascading flyout */}
       <div className="relative hidden sm:block">
-        <div className="w-72 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+        <div className="ui-pop-in w-72 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
           <div className="mb-1 flex items-center justify-between px-2.5 py-1">
             <span className="text-[11px] font-medium text-slate-400">选择模型</span>
             {onRefreshModels && (
@@ -400,7 +400,7 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
           </div>
 
           <div className="max-h-72 space-y-0.5 overflow-y-auto pr-0.5">
-            {allFamilies.map((fam) => {
+            {allFamilies.map((fam, famIdx) => {
               const isSelectedFamily = isFamilyActive(fam, model, effort);
               const isHoveredOrActive = fam.id === activeFamily.id;
               const badge = getFamilyBadge(fam);
@@ -408,8 +408,8 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
               const tightBucket = quotaGroup ? pickTightestBucket(quotaGroup) : null;
               const quotaTone = tightBucket ? getQuotaTone(tightBucket.remaining_percent) : null;
               return (
+                <React.Fragment key={fam.id || 'default-family'}>
                 <button
-                  key={fam.id || 'default-family'}
                   type="button"
                   onMouseEnter={() => {
                     activateFamily(fam, false);
@@ -466,6 +466,10 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
                     />
                   </div>
                 </button>
+                {fam.id === '' && famIdx < allFamilies.length - 1 && (
+                  <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                )}
+                </React.Fragment>
               );
             })}
           </div>
@@ -476,7 +480,7 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
 
         {/* Level 2 flyout with invisible pl-1.5 hover bridge */}
         <div className={`absolute left-full pl-1.5 ${flyoutAlignClass}`}>
-          <div className="w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+          <div className="ui-pop-in w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="mb-1 border-b border-slate-100 px-2.5 pt-1 pb-1.5 dark:border-slate-800">
               <div className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
                 {activeFamily.displayName}
@@ -523,7 +527,7 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
       </div>
 
       {/* Mobile: full-width drill-down panel */}
-      <div className="w-full rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl sm:hidden dark:border-slate-700 dark:bg-slate-900">
+      <div className="ui-pop-in w-full rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl sm:hidden dark:border-slate-700 dark:bg-slate-900">
         {mobileStep === 'models' ? (
           <>
             <div className="mb-1 flex items-center justify-between px-2.5 py-1">
@@ -542,15 +546,15 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
             </div>
 
             <div className="max-h-64 space-y-0.5 overflow-y-auto pr-0.5">
-              {allFamilies.map((fam) => {
+              {allFamilies.map((fam, famIdx) => {
                 const isSelectedFamily = isFamilyActive(fam, model, effort);
                 const badge = getFamilyBadge(fam);
                 const quotaGroup = matchQuotaGroupForFamily(fam, usage);
                 const tightBucket = quotaGroup ? pickTightestBucket(quotaGroup) : null;
                 const quotaTone = tightBucket ? getQuotaTone(tightBucket.remaining_percent) : null;
                 return (
+                  <React.Fragment key={fam.id || 'default-family'}>
                   <button
-                    key={fam.id || 'default-family'}
                     type="button"
                     onClick={() => activateFamily(fam, true)}
                     className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left text-xs transition ${
@@ -593,6 +597,10 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
                       <ChevronRight className="h-4 w-4 text-slate-400" />
                     </div>
                   </button>
+                  {fam.id === '' && famIdx < allFamilies.length - 1 && (
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                  )}
+                  </React.Fragment>
                 );
               })}
             </div>

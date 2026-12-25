@@ -267,7 +267,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
             Antigravity
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 原生工作台</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.39</div>
         </div>
         {onToggleCollapse && (
           <button
@@ -293,12 +293,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <nav className="space-y-1 p-2.5">
         <button
           onClick={() => onSelectTab('chat')}
-          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
+          className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
             activeTab === 'chat'
               ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
               : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
           }`}
         >
+          {activeTab === 'chat' && (
+            <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+          )}
           <MessageSquare className="h-4 w-4" />
           <span>Web Chat 对话</span>
         </button>
@@ -307,24 +310,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <>
             <button
               onClick={() => onSelectTab('terminal')}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
+              className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
                 activeTab === 'terminal'
                   ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
               }`}
             >
+              {activeTab === 'terminal' && (
+                <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+              )}
               <Terminal className="h-4 w-4" />
               <span>内置 Web 终端</span>
             </button>
 
             <button
               onClick={() => onSelectTab('settings')}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
+              className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
                 activeTab === 'settings'
                   ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
               }`}
             >
+              {activeTab === 'settings' && (
+                <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+              )}
               <Settings className="h-4 w-4" />
               <span>设置中心</span>
             </button>
@@ -495,12 +504,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onSelectSession(sess.id);
                       onSelectTab('chat');
                     }}
-                    className={`group flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition ${
+                    className={`group relative flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition ${
                       isSelected
-                        ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
+                        ? 'bg-indigo-50/75 text-slate-900 ring-1 ring-indigo-200/70 dark:bg-indigo-500/15 dark:text-white dark:ring-indigo-500/25'
                         : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50 dark:hover:text-slate-200'
                     }`}
                   >
+                    {isSelected && (
+                      <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+                    )}
                     <div className="min-w-0 flex-1 pr-1">
                       {isEditing ? (
                         <input
@@ -688,13 +700,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center justify-between">
             <span className="font-medium text-slate-700 dark:text-slate-300">agy 状态</span>
             {agyStatus?.installed ? (
-              <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                <CheckCircle2 className="h-3.5 w-3.5" />
+              <span className="flex items-center gap-1 rounded-full bg-emerald-100/80 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                <CheckCircle2 className="h-3 w-3" />
                 已就绪
               </span>
             ) : (
-              <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                <AlertCircle className="h-3.5 w-3.5" />
+              <span className="flex items-center gap-1 rounded-full bg-amber-100/80 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                <AlertCircle className="h-3 w-3" />
                 未安装
               </span>
             )}
@@ -727,7 +739,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                     <div className="h-1 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
                       <div
-                        className={`h-full rounded-full ${tone.bar}`}
+                        className={`h-full rounded-full transition-all duration-300 ${tone.bar}`}
                         style={{
                           width: `${Math.max(0, Math.min(100, tight.remaining_percent))}%`,
                         }}
@@ -963,7 +975,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="fixed inset-0 bg-black/50 backdrop-blur-xs"
             onClick={onCloseMobile}
           />
-          <div className="relative z-50 flex h-full">{sidebarBody}</div>
+          <div className="ui-slide-in-left relative z-50 flex h-full">{sidebarBody}</div>
         </div>
       )}
     </>

@@ -116,7 +116,7 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
       aria-label={mode === 'create' ? '新建对话并选择文件夹' : '切换工作文件夹'}
     >
       <div
-        className="flex max-h-[84vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        className="ui-pop-in flex max-h-[84vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -163,7 +163,11 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
               }}
               placeholder="例如：旅行计划、菜谱整理、工作周报"
               maxLength={80}
-              className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:placeholder-slate-500"
+              className={`min-w-0 flex-1 rounded-xl border bg-white px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-indigo-500 focus:outline-none dark:bg-slate-900 dark:text-white dark:placeholder-slate-500 ${
+                newName.trim()
+                  ? 'border-indigo-400 ring-2 ring-indigo-500/20'
+                  : 'border-slate-300 dark:border-slate-700'
+              }`}
             />
             <button
               type="submit"
@@ -193,7 +197,7 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
             type="button"
             disabled={creating || selecting !== null}
             onClick={() => void handleChoose('', effectiveRoot)}
-            className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left transition ${
+            className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left transition duration-150 hover:-translate-y-0.5 hover:shadow-xs ${
               currentLabel === effectiveRoot
                 ? 'border-indigo-400 bg-indigo-50/70 text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
                 : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/30 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-100 dark:hover:border-slate-600'
@@ -220,8 +224,11 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
           {/* Subfolders section */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                已有文件夹（{folders.length}）
+              <span className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <span>已有文件夹</span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {folders.length}
+                </span>
               </span>
               {folders.length > 6 && (
                 <div className="relative w-40">
@@ -254,7 +261,7 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
                       type="button"
                       disabled={creating || selecting !== null}
                       onClick={() => void handleChoose(folder.name, label)}
-                      className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm transition ${
+                      className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm transition duration-150 hover:-translate-y-0.5 hover:shadow-xs ${
                         isCurrent
                           ? 'border-indigo-400 bg-indigo-50/70 font-medium text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
                           : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800/80'

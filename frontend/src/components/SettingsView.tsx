@@ -508,7 +508,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleCopyDiagnostics = async () => {
     const lines = [
       '=== Antigravity for fnOS 诊断信息 ===',
-      'App Version: 0.1.37',
+      'App Version: 0.1.39',
       `CLI Installed: ${agyStatus?.installed ? 'yes' : 'no'}`,
       `CLI Version: ${agyStatus?.version || 'unknown'}`,
       `CLI Latest: ${agyStatus?.latest_version || 'unknown'}`,
@@ -1215,7 +1215,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 ].map((ch) => (
                   <div
                     key={ch.id}
-                    className={`flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition dark:border-slate-800 dark:bg-slate-900/70 ${ch.hoverBorder}`}
+                    className={`flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition duration-150 hover:-translate-y-0.5 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900/70 ${ch.hoverBorder}`}
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -1227,13 +1227,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </span>
                             {ch.info.text && (
                               <span
-                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
                                   ch.info.connected
                                     ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                                     : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                                 }`}
                               >
-                                {ch.info.text}
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    ch.info.connected ? 'bg-emerald-500' : 'bg-slate-400'
+                                  }`}
+                                />
+                                <span>{ch.info.text}</span>
                               </span>
                             )}
                           </div>
@@ -1471,11 +1476,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {activeTab === 'chat' && (
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Users className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                     为其他用户指定专属工作区（简化模式）
                   </h3>
+                  {(() => {
+                    const configuredUserCount = Object.values(form.user_workspaces || {}).filter(
+                      (v) => Boolean(v && v.trim())
+                    ).length;
+                    if (configuredUserCount === 0) return null;
+                    return (
+                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 tabular-nums dark:bg-indigo-500/15 dark:text-indigo-300">
+                        已配置 {configuredUserCount} 位用户
+                      </span>
+                    );
+                  })()}
                 </div>
                 <button
                   type="button"
