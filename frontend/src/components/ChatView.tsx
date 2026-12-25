@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Square,
   FolderOpen,
+  FolderPlus,
   Plus,
   X,
   Terminal,
@@ -16,6 +17,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  RotateCcw,
   Sparkles,
   AlertTriangle,
   Shield,
@@ -30,6 +32,7 @@ import {
 import { api, apiUrl, HTTPError, streamSessionChat, subscribeSessionStream } from '../api/client';
 import type {
   AgyStatus,
+  AgyUsage,
   AppSettings,
   Attachment,
   ChatMessage,
@@ -38,12 +41,20 @@ import type {
   ChatSession,
   ModelOption,
   PermissionRequest,
+  ScopedFolder,
   ToolCall,
 } from '../types';
 import { DirPickerModal } from './DirPickerModal';
 import { ModelEffortMenu } from './ModelEffortMenu';
+import { ScopedWorkspaceModal } from './ScopedWorkspaceModal';
 import { copyToClipboard, extractLocalFilePath, openPathInFnOS } from '../utils/fnosBridge';
 import { resolveSelectionDisplay } from '../utils/modelCatalog';
+import {
+  formatGroupTooltip,
+  getQuotaTone,
+  matchQuotaGroupForModel,
+  pickTightestBucket,
+} from '../utils/quota';
 
 const markdownUrlTransform = (url: string): string => {
   if (/^file:\/\//i.test(url)) return url;
@@ -247,11 +258,14 @@ interface ChatViewProps {
   settings: AppSettings | null;
   agyStatus: AgyStatus | null;
   models: ModelOption[];
+  usage?: AgyUsage | null;
+  usageLoading?: boolean;
   isAdmin?: boolean;
   onRefreshModels: () => void;
+  onRefreshUsage?: () => void;
   onRefreshStatus: () => void;
   onSessionUpdated: (sess: ChatSession) => void;
-  onCreateSession: () => Promise<ChatSession | null>;
+  onCreateSession: (opts?: { workspaceFolder?: string }) => Promise<ChatSession | null>;
   onOpenInTerminal: (workspace: string, conversationId?: string) => void;
   onGoToSettings: () => void;
   onGoToTerminal: () => void;
@@ -392,8 +406,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   settings,
   agyStatus,
   models,
+  usage,
+  usageLoading = false,
   isAdmin = true,
   onRefreshModels,
+  onRefreshUsage,
   onRefreshStatus,
   onSessionUpdated,
   onCreateSession,
@@ -407,7 +424,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [stopping, setStopping] = useState(false);
   const [draftMsg, setDraftMsg] = useState<ChatMessage | null>(null);
   const [pickerMode, setPickerMode] = useState<'workspace' | 'extra' | null>(null);
+  const [scopedPickerOpen, setScopedPickerOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'plus' | 'model' | 'perm' | null>(null);
+
+  // Scoped folder A inline welcome onboarding state
+  const [inlineRootName, setInlineRootName] = useState('');
+  const [inlineFolders, setInlineFolders] = useState<ScopedFolder[]>([]);
+  const [inlineFoldersLoading, setInlineFoldersLoading] = useState(false);
+  const [inlineFolderErr, setInlineFolderErr] = useState('');
+  const [inlineNewName, setInlineNewName] = useState('');
+  const [inlineCreating, setInlineCreating] = useState(false);
+  const [pendingFolder, setPendingFolder] = useState<string | null>(null);
 
   // Attachments state
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
@@ -590,6 +617,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (streamTokenRef.current === token) {
       onRefreshStatus();
+      onRefreshUsage?.();
     }
   };
 
@@ -772,6 +800,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setUploadError(null);
     setOpenMenu(null);
     setLightboxImg(null);
+    setScopedPickerOpen(false);
+    setPendingFolder(null);
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
     requestAnimationFrame(() => {
@@ -986,6 +1016,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const updateMeta = async (patch: {
     workspace?: string;
+    workspace_folder?: string;
     extra_dirs?: string[];
     model?: string;
     effort?: string;
@@ -993,8 +1024,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }) => {
     let target = session;
     if (!target) {
-      target = await onCreateSession();
+      target = await onCreateSession(
+        patch.workspace_folder !== undefined
+          ? { workspaceFolder: patch.workspace_folder }
+          : undefined
+      );
       if (!target) return;
+      if (patch.workspace_folder !== undefined) {
+        const rest = { ...patch };
+        delete rest.workspace_folder;
+        if (Object.keys(rest).length === 0) return;
+        patch = rest;
+      }
     }
     try {
       const updated = await api.updateSession(target.id, patch);
@@ -1051,24 +1092,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const handleSend = async (overridePrompt?: string) => {
+  const handleSend = async (
+    overridePrompt?: string,
+    overrideAttachments?: Attachment[]
+  ) => {
     const prompt = (overridePrompt ?? input).trim();
-    const attachmentsToSend = overridePrompt !== undefined ? [] : pendingAttachments;
+    const attachmentsToSend =
+      overrideAttachments !== undefined
+        ? overrideAttachments
+        : overridePrompt !== undefined
+          ? []
+          : pendingAttachments;
     if ((!prompt && attachmentsToSend.length === 0) || streaming || uploadingCount > 0) return;
 
     let active = session;
     if (!active) {
-      active = await onCreateSession();
+      active = await onCreateSession(
+        isScoped ? { workspaceFolder: pendingFolder ?? '' } : undefined
+      );
       if (!active) return;
     }
 
     const prevInput = overridePrompt === undefined ? input : null;
-    const prevAttachments = overridePrompt === undefined ? pendingAttachments : null;
+    const prevAttachments =
+      overridePrompt === undefined && overrideAttachments === undefined
+        ? pendingAttachments
+        : null;
 
     setInput('');
     setSlashManualOpen(false);
     setOpenMenu(null);
-    if (overridePrompt === undefined) {
+    if (overridePrompt === undefined && overrideAttachments === undefined) {
       setPendingAttachments([]);
       setUploadError(null);
     }
@@ -1116,8 +1170,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
         active.id,
         {
           prompt,
-          workspace: active.workspace,
-          extra_dirs: active.extra_dirs,
+          ...(isScoped
+            ? {}
+            : {
+                workspace: active.workspace,
+                extra_dirs: active.extra_dirs,
+              }),
           model: active.model,
           effort: active.effort,
           permission_mode: active.permission_mode,
@@ -1224,7 +1282,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const isScoped = Boolean(settings?.workspace_scoped);
   const workspace = session?.workspace || settings?.default_workspace || '/vol1';
+  const effectiveRootName =
+    inlineRootName || settings?.workspace_root_name || '我的工作区';
+  const workspaceLabel =
+    session?.workspace_label ||
+    (pendingFolder
+      ? `${effectiveRootName} / ${pendingFolder}`
+      : effectiveRootName);
   const extraDirs = session?.extra_dirs || [];
   const model = session?.model ?? settings?.default_model ?? '';
   const effort = session?.effort ?? settings?.default_effort ?? '';
@@ -1233,10 +1299,120 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const isWarm = Boolean(session?.id && agyStatus?.warm_sessions?.includes(session.id));
 
   const messages = session?.messages || [];
+  const displayedMessages = useMemo(
+    () => [...messages, ...(draftMsg ? [draftMsg] : [])],
+    [messages, draftMsg]
+  );
+
+  // Load direct subfolders of Folder A for the friendly welcome screen when scoped
+  useEffect(() => {
+    if (!isScoped || messages.length > 0) return;
+    let cancelled = false;
+    setInlineFoldersLoading(true);
+    setInlineFolderErr('');
+    api
+      .listWorkspaceFolders()
+      .then((resp) => {
+        if (cancelled) return;
+        setInlineRootName(resp.root_name || settings?.workspace_root_name || '我的工作区');
+        setInlineFolders(Array.isArray(resp.folders) ? resp.folders : []);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setInlineFolderErr(err instanceof Error ? err.message : '暂时无法读取你的工作文件夹');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setInlineFoldersLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isScoped, messages.length, session?.id, settings?.workspace_root_name]);
+
+  const handleInlinePickFolder = async (folderName: string) => {
+    setInlineFolderErr('');
+    if (!session) {
+      setPendingFolder(folderName);
+      await onCreateSession({ workspaceFolder: folderName });
+    } else {
+      await updateMeta({ workspace_folder: folderName });
+    }
+  };
+
+  const handleInlineCreateFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = inlineNewName.trim();
+    if (!trimmed || inlineCreating) return;
+    setInlineCreating(true);
+    setInlineFolderErr('');
+    try {
+      const res = await api.createWorkspaceFolder(trimmed);
+      setInlineNewName('');
+      setInlineFolders((prev) =>
+        prev.some((f) => f.name === res.folder.name) ? prev : [...prev, res.folder]
+      );
+      await handleInlinePickFolder(res.folder.name);
+    } catch (err) {
+      setInlineFolderErr(err instanceof Error ? err.message : '新建文件夹失败，请换个名字试试');
+    } finally {
+      setInlineCreating(false);
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    if (messages.length === 0) return;
+    const title = session?.title || '新对话';
+    const lines: string[] = [
+      `# ${title}`,
+      '',
+      `- 工作区：\`${isScoped ? workspaceLabel : workspace}\``,
+      `- 模型：${selectionDisplay.fullTitle}`,
+      `- 导出时间：${new Date().toLocaleString()}`,
+      '',
+      '---',
+      '',
+    ];
+    for (const msg of messages) {
+      lines.push(msg.role === 'user' ? '## 我' : '## Antigravity');
+      lines.push('');
+      if (msg.content) {
+        lines.push(msg.content);
+        lines.push('');
+      }
+      if (msg.attachments && msg.attachments.length > 0) {
+        lines.push('附件：' + msg.attachments.map((a) => `\`${a.name}\``).join('、'));
+        lines.push('');
+      }
+      if (msg.error) {
+        lines.push(`> 错误：${msg.error}`);
+        lines.push('');
+      }
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = title.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'chat';
+    a.href = url;
+    a.download = `${safeName}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const selectionDisplay = useMemo(
     () => resolveSelectionDisplay(model, effort, models),
     [model, effort, models]
+  );
+
+  const selectedQuotaGroup = useMemo(
+    () => matchQuotaGroupForModel(model, models, usage),
+    [model, models, usage]
+  );
+  const selectedTightBucket = useMemo(
+    () => (selectedQuotaGroup ? pickTightestBucket(selectedQuotaGroup) : null),
+    [selectedQuotaGroup]
   );
 
   const visiblePermissionOptions = useMemo(
@@ -1308,6 +1484,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
             </button>
 
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportMarkdown}
+                className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+                title="将当前对话导出为 Markdown 文件"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">导出</span>
+              </button>
+            )}
+
             {isAdmin && (
               <button
                 type="button"
@@ -1373,13 +1561,121 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 开始与 Antigravity 对话
               </h2>
 
+              {isScoped && (
+                <div className="mt-5 w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs dark:border-slate-800 dark:bg-slate-900/80">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <FolderOpen className="h-4 w-4 text-amber-500 dark:text-amber-400" />
+                      <span>
+                        {session
+                          ? `当前工作文件夹：${workspaceLabel}`
+                          : `先在「${effectiveRootName}」里选一个工作文件夹`}
+                      </span>
+                    </div>
+                    {session && (
+                      <button
+                        type="button"
+                        onClick={() => setScopedPickerOpen(true)}
+                        className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                      >
+                        换一个
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    聊天时产生的文件和资料都会保存在这里，随时可以在下方创建新文件夹或切换。
+                  </p>
+
+                  <form onSubmit={handleInlineCreateFolder} className="mt-3 flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={inlineNewName}
+                      onChange={(e) => {
+                        setInlineNewName(e.target.value);
+                        if (inlineFolderErr) setInlineFolderErr('');
+                      }}
+                      placeholder="新建文件夹名称，如：旅行计划、菜谱整理"
+                      maxLength={80}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!inlineNewName.trim() || inlineCreating}
+                      className="flex shrink-0 items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-40"
+                    >
+                      {inlineCreating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <FolderPlus className="h-3.5 w-3.5" />
+                      )}
+                      <span>新建</span>
+                    </button>
+                  </form>
+
+                  {inlineFolderErr && (
+                    <div className="mt-2 text-[11px] text-rose-600 dark:text-rose-400">
+                      {inlineFolderErr}
+                    </div>
+                  )}
+
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleInlinePickFolder('')}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition ${
+                        workspaceLabel === effectiveRootName
+                          ? 'border-indigo-400 bg-indigo-50 font-medium text-indigo-700 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-300'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                      }`}
+                    >
+                      <FolderOpen className="h-3 w-3 text-amber-500" />
+                      <span>根目录 ({effectiveRootName})</span>
+                    </button>
+                    {inlineFoldersLoading ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-slate-400">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>读取中...</span>
+                      </span>
+                    ) : (
+                      inlineFolders.map((f) => {
+                        const label = `${effectiveRootName} / ${f.name}`;
+                        const active = workspaceLabel === label;
+                        return (
+                          <button
+                            key={f.name}
+                            type="button"
+                            onClick={() => void handleInlinePickFolder(f.name)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition ${
+                              active
+                                ? 'border-indigo-400 bg-indigo-50 font-medium text-indigo-700 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-300'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                            }`}
+                          >
+                            <span>{f.name}</span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
-                {[
-                  '总结当前工作区目录的结构和主要文件',
-                  '检查当前目录的 Git 状态与最近提交记录',
-                  '帮我写一个自动整理当前目录文件的脚本',
-                  '分析当前项目中的配置文件并给出优化建议',
-                ].map((sample) => (
+                {(isScoped
+                  ? [
+                      '帮我看看这个文件夹里现在有哪些文件',
+                      '帮我把文件夹里的文档按主题整理一下',
+                      '帮我写一份详细的周末旅行计划',
+                      '把我的零散笔记总结成清晰的清单',
+                    ]
+                  : [
+                      '总结当前工作区目录的结构和主要文件',
+                      '检查当前目录的 Git 状态与最近提交记录',
+                      '帮我写一个自动整理当前目录文件的脚本',
+                      '分析当前项目中的配置文件并给出优化建议',
+                    ]
+                ).map((sample) => (
                   <button
                     key={sample}
                     onClick={() => handleSend(sample)}
@@ -1391,7 +1687,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             </div>
           ) : (
-            [...messages, ...(draftMsg ? [draftMsg] : [])].map((msg) => (
+            displayedMessages.map((msg, msgIdx) => (
               <div
                 key={msg.id}
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -1515,7 +1811,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     )}
 
-                    {(msg.usage || (!msg.id.startsWith('stream-') && msg.content)) && (
+                    {(msg.usage || (!msg.id.startsWith('stream-') && (msg.content || msg.error))) && (
                       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 pt-2 text-[11px] text-slate-400 dark:border-slate-800/80 dark:text-slate-500">
                         {msg.usage && (
                           <>
@@ -1524,15 +1820,49 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             <span>总计: {msg.usage.total_tokens ?? 0} tokens</span>
                           </>
                         )}
-                        {!msg.id.startsWith('stream-') && msg.content && (
-                          <CopyButton
-                            text={msg.content}
-                            label="复制回答"
-                            copiedLabel="已复制回答"
-                            title="复制完整回答"
-                            className="ml-auto text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                          />
-                        )}
+                        <div className="ml-auto flex items-center gap-1">
+                          {!streaming &&
+                            !msg.id.startsWith('stream-') &&
+                            msgIdx === displayedMessages.length - 1 &&
+                            (() => {
+                              let lastUser: ChatMessage | undefined;
+                              for (let i = msgIdx - 1; i >= 0; i--) {
+                                if (displayedMessages[i].role === 'user') {
+                                  lastUser = displayedMessages[i];
+                                  break;
+                                }
+                              }
+                              if (!lastUser || (!lastUser.content && !lastUser.attachments?.length)) {
+                                return null;
+                              }
+                              const retryTarget = lastUser;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleSend(
+                                      retryTarget.content,
+                                      retryTarget.attachments
+                                    )
+                                  }
+                                  title="使用上一条提问重新生成回复"
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-indigo-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-indigo-300"
+                                >
+                                  <RotateCcw className="h-3 w-3 shrink-0" />
+                                  <span>重新生成</span>
+                                </button>
+                              );
+                            })()}
+                          {!msg.id.startsWith('stream-') && msg.content && (
+                            <CopyButton
+                              text={msg.content}
+                              label="复制回答"
+                              copiedLabel="已复制回答"
+                              title="复制完整回答"
+                              className="text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                            />
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1687,54 +2017,74 @@ export const ChatView: React.FC<ChatViewProps> = ({
         >
           {/* Floating Workspace & Extra Dirs Pill Row (above composer) */}
           <div className="mb-2 flex items-center gap-1.5 overflow-x-auto px-0.5 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            <button
-              type="button"
-              onClick={() => {
-                setOpenMenu(null);
-                setPickerMode('workspace');
-              }}
-              className="flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-2xs transition hover:border-indigo-400/70 sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-indigo-500/60"
-              title={`切换工作区目录 (cwd): ${workspace}`}
-            >
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
-              <span className="max-w-[175px] truncate font-mono sm:max-w-[280px]">
-                {workspace}
-              </span>
-              <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
-            </button>
-
-            {extraDirs.map((dir) => (
-              <span
-                key={dir}
-                className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] text-slate-700 shadow-2xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-                title={dir}
+            {isScoped ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenu(null);
+                  setScopedPickerOpen(true);
+                }}
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-2xs transition hover:border-indigo-400/70 sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-indigo-500/60"
+                title="点击切换或新建工作文件夹"
               >
-                <span className="max-w-[120px] truncate sm:max-w-[160px]">+ {dir}</span>
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                <span className="max-w-[200px] truncate font-medium sm:max-w-[300px]">
+                  {workspaceLabel}
+                </span>
+                <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
+              </button>
+            ) : (
+              <>
                 <button
                   type="button"
-                  onClick={() =>
-                    updateMeta({ extra_dirs: extraDirs.filter((d) => d !== dir) })
-                  }
-                  className="rounded-full p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-rose-500 dark:hover:bg-slate-800"
-                  title="移除附加目录"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    setPickerMode('workspace');
+                  }}
+                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-2xs transition hover:border-indigo-400/70 sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-indigo-500/60"
+                  title={`切换工作区目录 (cwd): ${workspace}`}
                 >
-                  <X className="h-3 w-3" />
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                  <span className="max-w-[175px] truncate font-mono sm:max-w-[280px]">
+                    {workspace}
+                  </span>
+                  <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
                 </button>
-              </span>
-            ))}
 
-            <button
-              type="button"
-              onClick={() => {
-                setOpenMenu(null);
-                setPickerMode('extra');
-              }}
-              className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-500 shadow-2xs transition hover:border-indigo-400/70 hover:text-indigo-600 sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-slate-600 dark:hover:text-slate-200"
-              title="添加附加上下文目录 (--add-dir)"
-            >
-              <Plus className="h-3.5 w-3.5 shrink-0" />
-              <span>附加目录</span>
-            </button>
+                {extraDirs.map((dir) => (
+                  <span
+                    key={dir}
+                    className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] text-slate-700 shadow-2xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                    title={dir}
+                  >
+                    <span className="max-w-[120px] truncate sm:max-w-[160px]">+ {dir}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateMeta({ extra_dirs: extraDirs.filter((d) => d !== dir) })
+                      }
+                      className="rounded-full p-0.5 text-slate-400 transition hover:bg-slate-100 hover:text-rose-500 dark:hover:bg-slate-800"
+                      title="移除附加目录"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    setPickerMode('extra');
+                  }}
+                  className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-500 shadow-2xs transition hover:border-indigo-400/70 hover:text-indigo-600 sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-slate-600 dark:hover:text-slate-200"
+                  title="添加附加上下文目录 (--add-dir)"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span>附加目录</span>
+                </button>
+              </>
+            )}
           </div>
 
           {/* Hidden file input (supports images, logs, docs, code, etc.) */}
@@ -1855,11 +2205,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
               model={model}
               effort={effort}
               models={models}
+              usage={usage}
+              usageLoading={usageLoading}
               onSelect={(nextModel, nextEffort) => {
                 void updateMeta({ model: nextModel, effort: nextEffort });
               }}
               onClose={() => setOpenMenu(null)}
               onRefreshModels={onRefreshModels}
+              onRefreshUsage={onRefreshUsage}
             />
 
             {/* Permission Mode Popover (full-width on mobile, right-aligned w-64 on sm+) */}
@@ -2043,30 +2396,43 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSlashManualOpen(false);
-                    setOpenMenu((prev) => (prev === 'model' ? null : 'model'));
-                  }}
-                  title={selectionDisplay.fullTitle}
-                  className={`flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full border px-2.5 text-xs transition sm:gap-1.5 sm:px-3 ${
-                    openMenu === 'model'
-                      ? 'border-indigo-400 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
-                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700/80 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-600'
-                  }`}
-                >
-                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
-                  <span className="min-w-0 truncate font-medium">
-                    {selectionDisplay.modelName}
-                  </span>
-                  {selectionDisplay.effortBadge && (
-                    <span className="shrink-0 rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-                      {selectionDisplay.effortBadge}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSlashManualOpen(false);
+                      setOpenMenu((prev) => (prev === 'model' ? null : 'model'));
+                    }}
+                    title={
+                      selectedQuotaGroup
+                        ? `${selectionDisplay.fullTitle}\n${formatGroupTooltip(selectedQuotaGroup)}`
+                        : selectionDisplay.fullTitle
+                    }
+                    className={`flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full border px-2.5 text-xs transition sm:gap-1.5 sm:px-3 ${
+                      openMenu === 'model'
+                        ? 'border-indigo-400 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700/80 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                    <span className="min-w-0 truncate font-medium">
+                      {selectionDisplay.modelName}
                     </span>
-                  )}
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                </button>
+                    {selectionDisplay.effortBadge && (
+                      <span className="shrink-0 rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                        {selectionDisplay.effortBadge}
+                      </span>
+                    )}
+                    {selectedTightBucket && selectedTightBucket.remaining_percent < 20 && (
+                      <span
+                        className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                          getQuotaTone(selectedTightBucket.remaining_percent).badge
+                        }`}
+                      >
+                        {selectedTightBucket.remaining_percent}%
+                      </span>
+                    )}
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  </button>
               </div>
 
               {/* Right: [Permission selector] + [Circular Send / Stop] */}
@@ -2178,21 +2544,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      {/* Directory picker modal */}
-      <DirPickerModal
-        open={pickerMode !== null}
-        title={pickerMode === 'workspace' ? '选择主工作区目录 (cwd)' : '添加附加上下文目录 (--add-dir)'}
-        initialPath={workspace}
-        onClose={() => setPickerMode(null)}
-        onSelect={(chosen) => {
-          if (pickerMode === 'workspace') {
-            updateMeta({ workspace: chosen });
-          } else if (pickerMode === 'extra' && !extraDirs.includes(chosen) && chosen !== workspace) {
-            updateMeta({ extra_dirs: [...extraDirs, chosen] });
-          }
-          setPickerMode(null);
+      {/* Scoped Folder A picker modal (family-friendly mode) */}
+      <ScopedWorkspaceModal
+        open={scopedPickerOpen}
+        mode="switch"
+        currentLabel={workspaceLabel}
+        onClose={() => setScopedPickerOpen(false)}
+        onSelectFolder={async (folderName) => {
+          await updateMeta({ workspace_folder: folderName });
+          setPendingFolder(folderName);
+          setScopedPickerOpen(false);
         }}
       />
+
+      {/* Directory picker modal (admin / unscoped mode) */}
+      {!isScoped && (
+        <DirPickerModal
+          open={pickerMode !== null}
+          title={pickerMode === 'workspace' ? '选择主工作区目录 (cwd)' : '添加附加上下文目录 (--add-dir)'}
+          initialPath={workspace}
+          onClose={() => setPickerMode(null)}
+          onSelect={(chosen) => {
+            if (pickerMode === 'workspace') {
+              updateMeta({ workspace: chosen });
+            } else if (pickerMode === 'extra' && !extraDirs.includes(chosen) && chosen !== workspace) {
+              updateMeta({ extra_dirs: [...extraDirs, chosen] });
+            }
+            setPickerMode(null);
+          }}
+        />
+      )}
     </div>
   );
 };

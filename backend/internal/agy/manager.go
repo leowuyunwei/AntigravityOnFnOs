@@ -42,7 +42,28 @@ type authCheckCall struct {
 	result bool
 }
 
-var semverPattern = regexp.MustCompile(`v?(\d+\.\d+(?:\.\d+)?)`)
+var (
+	semverPattern = regexp.MustCompile(`v?(\d+\.\d+(?:\.\d+)?)`)
+	ansiCSIRegexp = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+)
+
+const (
+	modelsFetchTimeout = 12 * time.Second
+	modelsCacheTTL     = 5 * time.Minute
+)
+
+type modelsFetchCall struct {
+	done   chan struct{}
+	bin    string
+	home   string
+	gen    uint64
+	models []ModelOption
+	err    error
+}
+
+func stripANSI(s string) string {
+	return ansiCSIRegexp.ReplaceAllString(s, "")
+}
 
 type Status struct {
 	Installed         bool     `json:"installed"`
@@ -96,6 +117,22 @@ type Manager struct {
 	versionModTime time.Time
 	versionSize    int64
 	versionValue   string
+
+	modelsMu       sync.Mutex
+	modelsGen      uint64
+	modelsCached   []ModelOption
+	modelsCachedBin string
+	modelsCachedHome string
+	modelsCachedAt time.Time
+	modelsInFlight *modelsFetchCall
+
+	usageMu        sync.Mutex
+	usageGen       uint64
+	usageCached    *UsageReport
+	usageCachedBin string
+	usageCachedHome string
+	usageCachedAt  time.Time
+	usageInFlight  *usageFetchCall
 }
 
 func NewManager(cfgStore *config.Store) *Manager {
@@ -327,6 +364,22 @@ func (m *Manager) InvalidateAuthCache() {
 	m.versionSize = 0
 	m.versionValue = ""
 	m.versionMu.Unlock()
+
+	m.modelsMu.Lock()
+	m.modelsGen++
+	m.modelsCached = nil
+	m.modelsCachedBin = ""
+	m.modelsCachedHome = ""
+	m.modelsCachedAt = time.Time{}
+	m.modelsMu.Unlock()
+
+	m.usageMu.Lock()
+	m.usageGen++
+	m.usageCached = nil
+	m.usageCachedBin = ""
+	m.usageCachedHome = ""
+	m.usageCachedAt = time.Time{}
+	m.usageMu.Unlock()
 }
 
 // GetStatusWithRefresh inspects agy status and optionally bypasses cached auth/version checks.
@@ -510,14 +563,86 @@ type ModelOption struct {
 	Label string `json:"label"`
 }
 
-// ListModels runs `agy models` to fetch the available model slugs and human-readable names.
+// ListModels runs `agy models` (using cached results when fresh).
 func (m *Manager) ListModels(ctx context.Context) ([]ModelOption, error) {
+	return m.ListModelsWithRefresh(ctx, false)
+}
+
+// ListModelsWithRefresh runs `agy models` with 12s timeout, 5m cache, single-flight dedup,
+// and ANSI/CR output cleanup.
+func (m *Manager) ListModelsWithRefresh(ctx context.Context, forceRefresh bool) ([]ModelOption, error) {
 	bin := m.ResolveBinary()
 	if bin == "" {
 		return []ModelOption{}, nil
 	}
+	homeDir := m.cfgStore.Paths().HomeDir
 
-	cmdCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	if !forceRefresh {
+		m.modelsMu.Lock()
+		if len(m.modelsCached) > 0 &&
+			m.modelsCachedBin == bin &&
+			m.modelsCachedHome == homeDir &&
+			time.Since(m.modelsCachedAt) < modelsCacheTTL {
+			cloned := append([]ModelOption(nil), m.modelsCached...)
+			m.modelsMu.Unlock()
+			return cloned, nil
+		}
+		m.modelsMu.Unlock()
+	}
+
+	m.modelsMu.Lock()
+	if !forceRefresh &&
+		m.modelsInFlight != nil &&
+		m.modelsInFlight.bin == bin &&
+		m.modelsInFlight.home == homeDir &&
+		m.modelsInFlight.gen == m.modelsGen {
+		call := m.modelsInFlight
+		m.modelsMu.Unlock()
+		select {
+		case <-call.done:
+			return append([]ModelOption(nil), call.models...), call.err
+		case <-ctx.Done():
+			return []ModelOption{}, ctx.Err()
+		}
+	}
+
+	call := &modelsFetchCall{
+		done: make(chan struct{}),
+		bin:  bin,
+		home: homeDir,
+		gen:  m.modelsGen,
+	}
+	m.modelsInFlight = call
+	m.modelsMu.Unlock()
+
+	go func() {
+		models, err := m.fetchModels(context.Background(), bin)
+		m.modelsMu.Lock()
+		if m.modelsGen == call.gen && err == nil && len(models) > 0 {
+			m.modelsCached = append([]ModelOption(nil), models...)
+			m.modelsCachedBin = bin
+			m.modelsCachedHome = homeDir
+			m.modelsCachedAt = time.Now()
+		}
+		if m.modelsInFlight == call {
+			m.modelsInFlight = nil
+		}
+		call.models = models
+		call.err = err
+		close(call.done)
+		m.modelsMu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		return append([]ModelOption(nil), call.models...), call.err
+	case <-ctx.Done():
+		return []ModelOption{}, ctx.Err()
+	}
+}
+
+func (m *Manager) fetchModels(ctx context.Context, bin string) ([]ModelOption, error) {
+	cmdCtx, cancel := context.WithTimeout(ctx, modelsFetchTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, bin, "models")
 	cmd.Env = m.BuildEnv("NO_COLOR=1")
@@ -525,12 +650,15 @@ func (m *Manager) ListModels(ctx context.Context) ([]ModelOption, error) {
 	if err != nil {
 		return []ModelOption{}, err
 	}
+	return parseModelsOutput(string(out)), nil
+}
 
-	var models []ModelOption
+func parseModelsOutput(raw string) []ModelOption {
+	models := []ModelOption{}
 	seen := make(map[string]bool)
-	scanner := bufio.NewScanner(strings.NewReader(string(out)))
+	scanner := bufio.NewScanner(strings.NewReader(raw))
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		line := strings.TrimSpace(strings.ReplaceAll(stripANSI(scanner.Text()), "\r", ""))
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "-") {
 			continue
 		}
@@ -554,7 +682,7 @@ func (m *Manager) ListModels(ctx context.Context) ([]ModelOption, error) {
 		}
 		models = append(models, ModelOption{ID: id, Label: label})
 	}
-	return models, nil
+	return models
 }
 
 func (m *Manager) checkAuthenticatedCached(ctx context.Context, bin, homeDir string, forceRefresh bool) bool {

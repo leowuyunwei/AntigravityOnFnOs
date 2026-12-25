@@ -19,8 +19,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
-import type { ActiveTab, AgyStatus, CurrentUser, SessionSummary, ThemeMode } from '../types';
+import type { ActiveTab, AgyStatus, AgyUsage, CurrentUser, SessionSummary, ThemeMode } from '../types';
 import { WeChatIcon, TelegramIcon } from './ChannelIcons';
+import { formatGroupTooltip, getGroupShortName, getQuotaTone, pickTightestBucket } from '../utils/quota';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -34,6 +35,10 @@ interface SidebarProps {
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   agyStatus: AgyStatus | null;
+  usage?: AgyUsage | null;
+  workspaceScoped?: boolean;
+  workspaceRootName?: string;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
   theme: ThemeMode;
   onToggleTheme: () => void;
   onLogout: () => void;
@@ -106,6 +111,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsed = false,
   onToggleCollapse,
   agyStatus,
+  usage,
+  workspaceScoped = false,
+  workspaceRootName,
+  searchInputRef,
   theme,
   onToggleTheme,
   onLogout,
@@ -198,7 +207,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           return (
             displayTitle.toLowerCase().includes(q) ||
             rawTitle.toLowerCase().includes(q) ||
-            (sess.workspace || '').toLowerCase().includes(q)
+            (workspaceScoped
+              ? (sess.workspace_label || workspaceRootName || '').toLowerCase().includes(q)
+              : (sess.workspace || '').toLowerCase().includes(q))
           );
         })
       : sessions;
@@ -320,6 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </span>
         <button
           onClick={onNewSession}
+          title="新建对话 (Ctrl/Cmd+Shift+N)"
           className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:text-slate-200"
         >
           <Plus className="h-3 w-3" />
@@ -332,10 +344,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="relative flex items-center">
             <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索会话或目录..."
+              placeholder={workspaceScoped ? '搜索会话或文件夹 (Ctrl+K)' : '搜索会话或目录 (Ctrl+K)'}
               aria-label="搜索历史会话"
               className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-7 pl-8 text-xs text-slate-700 placeholder-slate-400 transition focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:placeholder-slate-500 dark:focus:border-indigo-500/60"
             />
@@ -450,7 +463,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                       )}
                       <div className="truncate text-[10px] text-slate-400 dark:text-slate-500">
-                        {sess.workspace}
+                        {workspaceScoped
+                          ? sess.workspace_label || workspaceRootName || ''
+                          : sess.workspace}
                       </div>
                     </div>
 
@@ -544,6 +559,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             )}
           </div>
+          {usage?.available && usage.groups && usage.groups.length > 0 && (
+            <div className="mt-2 space-y-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-800">
+              {usage.groups.map((grp) => {
+                const tight = pickTightestBucket(grp);
+                if (!tight) return null;
+                const tone = getQuotaTone(tight.remaining_percent);
+                return (
+                  <div key={grp.name} title={formatGroupTooltip(grp)} className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="truncate text-slate-500 dark:text-slate-400">
+                        {getGroupShortName(grp)}
+                      </span>
+                      <span className={`font-semibold tabular-nums ${tone.text}`}>
+                        {tight.remaining_percent}%
+                      </span>
+                    </div>
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                      <div
+                        className={`h-full rounded-full ${tone.bar}`}
+                        style={{
+                          width: `${Math.max(0, Math.min(100, tight.remaining_percent))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className={`grid gap-1.5 ${authDisabled ? 'grid-cols-1' : 'grid-cols-2'}`}>
@@ -649,6 +693,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       <div className="mt-auto flex flex-col items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            if (isAdmin) onSelectTab('settings');
+          }}
+          disabled={!isAdmin}
+          title={
+            [
+              agyStatus?.installed
+                ? agyStatus.authenticated
+                  ? 'agy 已就绪'
+                  : 'agy 已安装，请前往终端登录'
+                : 'agy 未安装',
+              ...(usage?.available && usage.groups
+                ? usage.groups.map((grp) => {
+                    const t = pickTightestBucket(grp);
+                    return t ? `${getGroupShortName(grp)} ${t.remaining_percent}%` : '';
+                  }).filter(Boolean)
+                : []),
+            ].join(' · ')
+          }
+          aria-label="agy 状态"
+          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
+            isAdmin ? 'hover:bg-slate-100 dark:hover:bg-slate-800' : 'cursor-default'
+          }`}
+        >
+          <span
+            className={`h-2.5 w-2.5 rounded-full ${
+              agyStatus?.installed && agyStatus.authenticated
+                ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.2)]'
+                : 'bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.2)]'
+            }`}
+          />
+        </button>
+
         <button
           type="button"
           onClick={onToggleTheme}

@@ -23,6 +23,48 @@ export interface ModelOption {
   label: string;
 }
 
+export interface QuotaBucket {
+  id: string;
+  name: string;
+  window: string;
+  remaining_fraction: number;
+  remaining_percent: number;
+  reset_time?: string;
+}
+
+export interface QuotaGroup {
+  name: string;
+  description?: string;
+  models?: string[];
+  buckets: QuotaBucket[];
+}
+
+export interface AgyUsage {
+  available: boolean;
+  fetched_at?: string;
+  groups?: QuotaGroup[];
+  error?: string;
+}
+
+export interface NASUser {
+  id: string;
+  uid?: string;
+  username?: string;
+  is_current?: boolean;
+  source?: string;
+}
+
+export interface ScopedFolder {
+  name: string;
+  updated_at?: string;
+}
+
+export interface ScopedFoldersResponse {
+  scoped: boolean;
+  root_name?: string;
+  folders: ScopedFolder[];
+}
+
 export interface AppSettings {
   http_proxy: string;
   https_proxy: string;
@@ -36,6 +78,9 @@ export interface AppSettings {
   persistent_idle_minutes: number;
   auth_disabled: boolean;
   remote_control_enabled: boolean;
+  user_workspaces?: Record<string, string>;
+  workspace_scoped?: boolean;
+  workspace_root_name?: string;
   password_set: boolean;
   data_dir: string;
   home_dir: string;
@@ -285,6 +330,7 @@ export interface SessionSummary {
   owner_username?: string;
   conversation_id?: string;
   workspace: string;
+  workspace_label?: string;
   extra_dirs?: string[];
   model?: string;
   effort?: string;
@@ -319,6 +365,7 @@ export interface ChatSession {
   owner_username?: string;
   conversation_id?: string;
   workspace: string;
+  workspace_label?: string;
   extra_dirs?: string[];
   model?: string;
   effort?: string;

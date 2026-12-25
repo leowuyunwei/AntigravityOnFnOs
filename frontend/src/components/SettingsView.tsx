@@ -18,12 +18,18 @@ import {
   ArrowLeft,
   ChevronDown,
   Sparkles,
+  Users,
+  Plus,
+  X,
+  Gauge,
 } from 'lucide-react';
 import { api, streamAgyInstall } from '../api/client';
 import type {
   AgyStatus,
+  AgyUsage,
   AppSettings,
   ModelOption,
+  NASUser,
   PermissionMode,
   ProxyTestResult,
   QQBotStatus,
@@ -38,6 +44,11 @@ import { WeChatSettingsCard } from './WeChatSettingsCard';
 import { TelegramSettingsCard } from './TelegramSettingsCard';
 import { QQIcon, WeChatIcon, TelegramIcon } from './ChannelIcons';
 import { resolveSelectionDisplay } from '../utils/modelCatalog';
+import {
+  formatResetCountdown,
+  getBucketShortLabel,
+  getQuotaTone,
+} from '../utils/quota';
 
 type SettingsTabId = 'cli' | 'remote' | 'channels' | 'proxy' | 'chat' | 'security';
 type RemoteChannelId = 'qqbot' | 'wechat' | 'telegram';
@@ -46,7 +57,10 @@ interface SettingsViewProps {
   settings: AppSettings | null;
   agyStatus: AgyStatus | null;
   models: ModelOption[];
+  usage?: AgyUsage | null;
+  usageLoading?: boolean;
   onRefreshModels?: () => void;
+  onRefreshUsage?: () => void;
   onSettingsSaved: (s: AppSettings) => void;
   onAgyStatusUpdated: (st: AgyStatus) => void;
   onGoToTerminal: () => void;
@@ -56,7 +70,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   agyStatus,
   models,
+  usage,
+  usageLoading = false,
   onRefreshModels,
+  onRefreshUsage,
   onSettingsSaved,
   onAgyStatusUpdated,
   onGoToTerminal,
@@ -79,7 +96,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     default_workspace: '',
     agy_binary_path: '',
     persistent_idle_minutes: 10,
+    user_workspaces: {} as Record<string, string>,
   });
+
+  const [nasUsers, setNasUsers] = useState<NASUser[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [newUserKey, setNewUserKey] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
@@ -95,7 +117,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newPwd, setNewPwd] = useState('');
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerTarget, setPickerTarget] = useState<
+    null | { kind: 'global' } | { kind: 'user'; userId: string; title: string }
+  >(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const modelMenuAnchorRef = useRef<HTMLDivElement | null>(null);
 
@@ -151,9 +175,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     ]);
   };
 
+  const fetchNASUsers = async () => {
+    setUsersLoading(true);
+    try {
+      const res = await api.listUsers();
+      setNasUsers(Array.isArray(res.users) ? res.users : []);
+    } catch {
+      // ignore
+    } finally {
+      setUsersLoading(false);
+    }
+  };
+
   useEffect(() => {
     fetchRcStatus();
     fetchChannelStatuses();
+    fetchNASUsers();
   }, []);
 
   useEffect(() => {
@@ -178,6 +215,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       default_workspace: settings.default_workspace || '',
       agy_binary_path: settings.agy_binary_path || '',
       persistent_idle_minutes: settings.persistent_idle_minutes ?? 10,
+      user_workspaces: { ...(settings.user_workspaces || {}) },
     });
   }, [settings]);
 
@@ -397,7 +435,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       fetchChannelStatuses();
     } else if (id === 'remote') {
       fetchRcStatus();
+    } else if (id === 'chat') {
+      fetchNASUsers();
     }
+  };
+
+  const mergedUsers = useMemo(() => {
+    const list: NASUser[] = [...nasUsers];
+    const known = new Set(list.map((u) => u.id));
+    for (const key of Object.keys(form.user_workspaces || {})) {
+      if (!known.has(key)) {
+        const isName = key.startsWith('name:');
+        list.push({
+          id: key,
+          uid: !isName && /^\d+$/.test(key) ? key : undefined,
+          username: isName ? key.slice(5) : undefined,
+          source: 'config',
+        });
+        known.add(key);
+      }
+    }
+    return list;
+  }, [nasUsers, form.user_workspaces]);
+
+  const setUserWorkspaceValue = (userId: string, value: string) => {
+    setForm((prev) => {
+      const next = { ...prev.user_workspaces };
+      if (!value) {
+        delete next[userId];
+      } else {
+        next[userId] = value;
+      }
+      return { ...prev, user_workspaces: next };
+    });
+  };
+
+  const handleAddManualUser = () => {
+    const trimmed = newUserKey.trim();
+    if (!trimmed) return;
+    if (!nasUsers.some((u) => u.id === trimmed)) {
+      const isName = trimmed.startsWith('name:');
+      setNasUsers((prev) => [
+        ...prev,
+        {
+          id: trimmed,
+          uid: !isName && /^\d+$/.test(trimmed) ? trimmed : undefined,
+          username: isName ? trimmed.slice(5) : trimmed,
+          source: 'config',
+        },
+      ]);
+    }
+    setNewUserKey('');
   };
 
   const formatChannelBadge = (st: {
@@ -719,6 +807,93 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </section>
           )}
 
+          {activeTab === 'cli' && (
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
+              <div className="mb-4 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Gauge className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    模型配额使用情况
+                  </h3>
+                </div>
+                {onRefreshUsage && (
+                  <button
+                    type="button"
+                    disabled={usageLoading}
+                    onClick={onRefreshUsage}
+                    className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-transparent dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${usageLoading ? 'animate-spin' : ''}`} />
+                    <span>{usageLoading ? '查询中...' : '刷新额度'}</span>
+                  </button>
+                )}
+              </div>
+
+              {usage?.available && usage.groups && usage.groups.length > 0 ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {usage.groups.map((grp) => {
+                    const orderedBuckets = [...grp.buckets].sort((a, b) => {
+                      if (a.window === b.window) return 0;
+                      if (a.window === '5h') return -1;
+                      if (b.window === '5h') return 1;
+                      return 0;
+                    });
+                    return (
+                      <div
+                        key={grp.name}
+                        className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
+                      >
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {grp.name}
+                        </div>
+                        {grp.models && grp.models.length > 0 && (
+                          <div className="mt-0.5 truncate text-[11px] text-slate-400" title={grp.models.join(', ')}>
+                            {grp.models.join(' · ')}
+                          </div>
+                        )}
+                        <div className="mt-3 space-y-2.5">
+                          {orderedBuckets.map((bucket) => {
+                            const tone = getQuotaTone(bucket.remaining_percent);
+                            const reset = formatResetCountdown(bucket.reset_time);
+                            return (
+                              <div key={bucket.id || bucket.window || bucket.name} className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="text-slate-600 dark:text-slate-300">
+                                    {getBucketShortLabel(bucket)}剩余
+                                  </span>
+                                  <span className={`font-semibold tabular-nums ${tone.text}`}>
+                                    {bucket.remaining_percent}%
+                                  </span>
+                                </div>
+                                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${tone.bar}`}
+                                    style={{
+                                      width: `${Math.max(0, Math.min(100, bucket.remaining_percent))}%`,
+                                    }}
+                                  />
+                                </div>
+                                {reset && (
+                                  <div className="text-right text-[10px] text-slate-400">
+                                    {reset}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-400 dark:border-slate-800">
+                  {usageLoading ? '正在查询模型配额...' : usage?.error || '暂无额度数据，请确认 agy 已登录后点击「刷新额度」'}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* 2. 远程控制 */}
           {activeTab === 'remote' && (
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
@@ -899,18 +1074,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {activeChannel === 'qqbot' && (
                   <QQBotSettingsCard
                     models={models}
+                    usage={usage}
+                    usageLoading={usageLoading}
+                    onRefreshModels={onRefreshModels}
+                    onRefreshUsage={onRefreshUsage}
                     defaultWorkspace={form.default_workspace}
                   />
                 )}
                 {activeChannel === 'wechat' && (
                   <WeChatSettingsCard
                     models={models}
+                    usage={usage}
+                    usageLoading={usageLoading}
+                    onRefreshModels={onRefreshModels}
+                    onRefreshUsage={onRefreshUsage}
                     defaultWorkspace={form.default_workspace}
                   />
                 )}
                 {activeChannel === 'telegram' && (
                   <TelegramSettingsCard
                     models={models}
+                    usage={usage}
+                    usageLoading={usageLoading}
+                    onRefreshModels={onRefreshModels}
+                    onRefreshUsage={onRefreshUsage}
                     defaultWorkspace={form.default_workspace}
                   />
                 )}
@@ -1091,7 +1278,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={() => setPickerOpen(true)}
+                      onClick={() => setPickerTarget({ kind: 'global' })}
                       className="flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
                       <FolderOpen className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
@@ -1139,6 +1326,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       model={form.default_model}
                       effort={form.default_effort}
                       models={models}
+                      usage={usage}
+                      usageLoading={usageLoading}
                       onSelect={(nextModel, nextEffort) =>
                         setForm((prev) => ({
                           ...prev,
@@ -1148,6 +1337,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }
                       onClose={() => setModelMenuOpen(false)}
                       onRefreshModels={onRefreshModels}
+                      onRefreshUsage={onRefreshUsage}
                     />
                   </div>
                 </div>
@@ -1225,6 +1415,132 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
               </label>
+            </section>
+          )}
+
+          {activeTab === 'chat' && (
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    为其他用户指定专属工作区（简化模式）
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={usersLoading}
+                  onClick={fetchNASUsers}
+                  className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-transparent dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <RefreshCw className={`h-3 w-3 ${usersLoading ? 'animate-spin' : ''}`} />
+                  <span>刷新用户</span>
+                </button>
+              </div>
+
+              <p className="mb-4 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                为某位飞牛用户指定文件夹 A 后，该用户在主对话页面新建会话时，只需要在 A
+                里<strong>新建或选择一个子文件夹</strong>作为工作区，不会看到完整 NAS
+                路径或其它层级目录（适合不熟悉文件管理的家人使用）。请同时确保已在飞牛「应用设置 →
+                文件夹权限」中授权对应目录。
+              </p>
+
+              <div className="space-y-2.5">
+                {mergedUsers.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 px-4 py-5 text-center text-xs text-slate-400 dark:border-slate-800">
+                    {usersLoading ? '正在读取飞牛用户列表...' : '暂未自动检测到其他用户，可在下方手动添加 UID 或用户名'}
+                  </div>
+                ) : (
+                  mergedUsers.map((u) => {
+                    const assignedPath = form.user_workspaces[u.id] || '';
+                    const displayLabel = u.username || (u.uid ? `UID ${u.uid}` : u.id);
+                    return (
+                      <div
+                        key={u.id}
+                        className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-950/50"
+                      >
+                        <div className="flex min-w-0 shrink-0 items-center gap-2 sm:w-40">
+                          <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {displayLabel}
+                          </span>
+                          {u.uid && (
+                            <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                              UID {u.uid}
+                            </span>
+                          )}
+                          {u.is_current && (
+                            <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                              当前
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <input
+                            type="text"
+                            value={assignedPath}
+                            onChange={(e) => setUserWorkspaceValue(u.id, e.target.value)}
+                            placeholder="留空则使用全局默认工作区"
+                            className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:placeholder-slate-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPickerTarget({
+                                kind: 'user',
+                                userId: u.id,
+                                title: `为「${displayLabel}」选择专属文件夹 A`,
+                              })
+                            }
+                            className="flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                            <span>浏览</span>
+                          </button>
+                          {assignedPath && (
+                            <button
+                              type="button"
+                              onClick={() => setUserWorkspaceValue(u.id, '')}
+                              title="清除专属设置，恢复默认"
+                              className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-rose-500 dark:hover:bg-slate-800"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="mt-3 flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:items-center dark:border-slate-800">
+                <input
+                  type="text"
+                  value={newUserKey}
+                  onChange={(e) => setNewUserKey(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddManualUser();
+                    }
+                  }}
+                  placeholder="手动添加用户 UID（如 1003）或 name:用户名"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
+                />
+                <button
+                  type="button"
+                  disabled={!newUserKey.trim()}
+                  onClick={handleAddManualUser}
+                  className="flex shrink-0 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>添加用户</span>
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] text-slate-400">
+                修改后别忘了点击「保存本页设置」或「保存全部设置」使其生效。
+              </p>
             </section>
           )}
 
@@ -1332,13 +1648,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </main>
 
       <DirPickerModal
-        open={pickerOpen}
-        title="选择默认 NAS 工作区目录"
-        initialPath={form.default_workspace}
-        onClose={() => setPickerOpen(false)}
+        open={pickerTarget !== null}
+        title={
+          pickerTarget?.kind === 'user' ? pickerTarget.title : '选择默认 NAS 工作区目录'
+        }
+        initialPath={
+          pickerTarget?.kind === 'user'
+            ? form.user_workspaces[pickerTarget.userId] || form.default_workspace
+            : form.default_workspace
+        }
+        onClose={() => setPickerTarget(null)}
         onSelect={(chosen) => {
-          setForm({ ...form, default_workspace: chosen });
-          setPickerOpen(false);
+          if (pickerTarget?.kind === 'user') {
+            setUserWorkspaceValue(pickerTarget.userId, chosen);
+          } else {
+            setForm((prev) => ({ ...prev, default_workspace: chosen }));
+          }
+          setPickerTarget(null);
         }}
       />
     </div>

@@ -1,5 +1,6 @@
 import type {
   AgyStatus,
+  AgyUsage,
   AppSettings,
   Attachment,
   AuthStatus,
@@ -7,11 +8,14 @@ import type {
   ChatSSEEvent,
   ChatSession,
   ModelOption,
+  NASUser,
   ProxyTestResult,
   QQBotConfigPatch,
   QQBotQRStatus,
   QQBotStatus,
   RemoteControlStatus,
+  ScopedFolder,
+  ScopedFoldersResponse,
   SessionSummary,
   TelegramConfigPatch,
   TelegramStatus,
@@ -106,10 +110,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ http_proxy, https_proxy }),
     }),
+  listUsers: () => request<{ users: NASUser[] }>('/api/users'),
 
   agyStatus: (refresh = false) =>
     request<AgyStatus>(refresh ? '/api/agy/status?refresh=1' : '/api/agy/status'),
-  agyModels: () => request<{ models: ModelOption[]; error?: string }>('/api/agy/models'),
+  agyModels: (refresh = false) =>
+    request<{ models: ModelOption[]; error?: string }>(
+      refresh ? '/api/agy/models?refresh=1' : '/api/agy/models'
+    ),
+  agyUsage: (refresh = false) =>
+    request<AgyUsage>(refresh ? '/api/agy/usage?refresh=1' : '/api/agy/usage'),
 
   remoteControlStatus: () => request<RemoteControlStatus>('/api/remote-control/status'),
   restartRemoteControl: () =>
@@ -209,11 +219,18 @@ export const api = {
     request<BrowseResponse>(
       `/api/fs/browse?path=${encodeURIComponent(path)}&hidden=${hidden ? 'true' : 'false'}`
     ),
+  listWorkspaceFolders: () => request<ScopedFoldersResponse>('/api/workspace/folders'),
+  createWorkspaceFolder: (name: string) =>
+    request<{ folder: ScopedFolder; root_name: string; label: string }>('/api/workspace/folders', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
 
   listSessions: () => request<{ sessions: SessionSummary[] }>('/api/sessions'),
   createSession: (payload: {
     title?: string;
     workspace?: string;
+    workspace_folder?: string;
     extra_dirs?: string[];
     model?: string;
     effort?: string;
@@ -229,6 +246,7 @@ export const api = {
     patch: {
       title?: string;
       workspace?: string;
+      workspace_folder?: string;
       extra_dirs?: string[];
       model?: string;
       effort?: string;

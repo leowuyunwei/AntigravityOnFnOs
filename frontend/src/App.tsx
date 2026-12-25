@@ -6,9 +6,11 @@ import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { TerminalView } from './components/TerminalView';
 import { SettingsView } from './components/SettingsView';
+import { ScopedWorkspaceModal } from './components/ScopedWorkspaceModal';
 import type {
   ActiveTab,
   AgyStatus,
+  AgyUsage,
   AppSettings,
   AuthStatus,
   ChatSession,
@@ -46,6 +48,9 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [agyStatus, setAgyStatus] = useState<AgyStatus | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
+  const [usage, setUsage] = useState<AgyUsage | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [scopedCreateOpen, setScopedCreateOpen] = useState(false);
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
@@ -58,6 +63,8 @@ export default function App() {
   const selectSeqRef = useRef(0);
   const modelsCountRef = useRef(0);
   const modelsLoadingRef = useRef(false);
+  const usageLoadingRef = useRef(false);
+  const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     activeSessionIdRef.current = activeSession?.id ?? null;
@@ -105,11 +112,11 @@ export default function App() {
     }
   }, []);
 
-  const refreshModels = useCallback(async () => {
-    if (modelsLoadingRef.current) return;
+  const refreshModels = useCallback(async (force = false) => {
+    if (modelsLoadingRef.current && !force) return;
     modelsLoadingRef.current = true;
     try {
-      const res = await api.agyModels();
+      const res = await api.agyModels(force);
       if (Array.isArray(res.models)) {
         setModels(res.models);
       }
@@ -117,6 +124,21 @@ export default function App() {
       // ignore
     } finally {
       modelsLoadingRef.current = false;
+    }
+  }, []);
+
+  const refreshUsage = useCallback(async (force = false) => {
+    if (usageLoadingRef.current && !force) return;
+    usageLoadingRef.current = true;
+    setUsageLoading(true);
+    try {
+      const res = await api.agyUsage(force);
+      setUsage(res);
+    } catch {
+      // ignore
+    } finally {
+      usageLoadingRef.current = false;
+      setUsageLoading(false);
     }
   }, []);
 
@@ -131,7 +153,10 @@ export default function App() {
       setAgyStatus(agySt);
       setSessions(sessList.sessions);
       if (agySt.installed) {
-        refreshModels();
+        void refreshModels(false);
+        if (agySt.authenticated) {
+          void refreshUsage(false);
+        }
       }
 
       if (sessList.sessions.length > 0) {
@@ -143,7 +168,7 @@ export default function App() {
     } catch {
       loadAuth();
     }
-  }, [loadAuth, refreshModels]);
+  }, [loadAuth, refreshModels, refreshUsage]);
 
   useEffect(() => {
     loadAuth();
@@ -164,11 +189,14 @@ export default function App() {
       .then((st) => {
         setAgyStatus(st);
         if (st.installed && modelsCountRef.current === 0) {
-          refreshModels();
+          void refreshModels(false);
+        }
+        if (st.installed && st.authenticated && prev === 'terminal') {
+          void refreshUsage(true);
         }
       })
       .catch(() => {});
-  }, [auth?.authenticated, activeTab, refreshModels]);
+  }, [auth?.authenticated, activeTab, refreshModels, refreshUsage]);
 
   const refreshSessionsList = useCallback(async () => {
     try {
@@ -211,26 +239,66 @@ export default function App() {
     }
   };
 
-  const handleNewSession = async (): Promise<ChatSession | null> => {
-    const seq = ++selectSeqRef.current;
-    try {
-      const created = await api.createSession({
-        workspace: settings?.default_workspace,
-        model: settings?.default_model,
-        effort: settings?.default_effort,
-        permission_mode: settings?.default_permission_mode,
-      });
-      if (selectSeqRef.current === seq) {
-        setActiveSession(created);
+  const createSessionNow = useCallback(
+    async (opts?: { workspaceFolder?: string }): Promise<ChatSession | null> => {
+      const seq = ++selectSeqRef.current;
+      try {
+        const created = await api.createSession({
+          ...(settings?.workspace_scoped
+            ? { workspace_folder: opts?.workspaceFolder ?? '' }
+            : { workspace: settings?.default_workspace }),
+          model: settings?.default_model,
+          effort: settings?.default_effort,
+          permission_mode: settings?.default_permission_mode,
+        });
+        if (selectSeqRef.current === seq) {
+          setActiveSession(created);
+        }
+        await refreshSessionsList();
+        setActiveTab('chat');
+        setMobileMenuOpen(false);
+        return created;
+      } catch {
+        return null;
       }
-      await refreshSessionsList();
-      setActiveTab('chat');
+    },
+    [settings, refreshSessionsList]
+  );
+
+  const handleNewSession = useCallback(() => {
+    if (settings?.workspace_scoped) {
       setMobileMenuOpen(false);
-      return created;
-    } catch {
-      return null;
+      setScopedCreateOpen(true);
+      return;
     }
-  };
+    void createSessionNow();
+  }, [settings?.workspace_scoped, createSessionNow]);
+
+  // Global desktop shortcuts: Ctrl/Cmd+Shift+N (new chat), Ctrl/Cmd+K (search sessions)
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (e.shiftKey && key === 'n') {
+        e.preventDefault();
+        handleNewSession();
+      } else if (!e.shiftKey && key === 'k') {
+        e.preventDefault();
+        setSidebarCollapsed(false);
+        if (window.innerWidth < 1024) {
+          setMobileMenuOpen(true);
+        }
+        requestAnimationFrame(() => {
+          sidebarSearchRef.current?.focus();
+          sidebarSearchRef.current?.select();
+        });
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [auth?.authenticated, handleNewSession]);
 
   const handleRenameSession = async (id: string, title: string) => {
     try {
@@ -396,6 +464,10 @@ export default function App() {
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         agyStatus={agyStatus}
+        usage={usage}
+        workspaceScoped={Boolean(settings?.workspace_scoped)}
+        workspaceRootName={settings?.workspace_root_name}
+        searchInputRef={sidebarSearchRef}
         theme={theme}
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
@@ -413,8 +485,11 @@ export default function App() {
             settings={settings}
             agyStatus={agyStatus}
             models={models}
+            usage={usage}
+            usageLoading={usageLoading}
             isAdmin={isAdmin}
-            onRefreshModels={refreshModels}
+            onRefreshModels={() => void refreshModels(true)}
+            onRefreshUsage={() => void refreshUsage(true)}
             onRefreshStatus={async () => {
               try {
                 const st = await api.agyStatus();
@@ -424,7 +499,7 @@ export default function App() {
               }
             }}
             onSessionUpdated={handleSessionUpdated}
-            onCreateSession={handleNewSession}
+            onCreateSession={createSessionNow}
             onOpenInTerminal={handleOpenInTerminal}
             onGoToSettings={() => isAdmin && setActiveTab('settings')}
             onGoToTerminal={handleOpenLoginTerminal}
@@ -440,7 +515,10 @@ export default function App() {
               try {
                 const st = await api.agyStatus(true);
                 setAgyStatus(st);
-                if (st.installed) refreshModels();
+                if (st.installed) {
+                  void refreshModels(true);
+                  if (st.authenticated) void refreshUsage(true);
+                }
               } catch {
                 // ignore
               }
@@ -453,16 +531,36 @@ export default function App() {
             settings={settings}
             agyStatus={agyStatus}
             models={models}
-            onRefreshModels={refreshModels}
+            usage={usage}
+            usageLoading={usageLoading}
+            onRefreshModels={() => void refreshModels(true)}
+            onRefreshUsage={() => void refreshUsage(true)}
             onSettingsSaved={setSettings}
             onAgyStatusUpdated={(st) => {
               setAgyStatus(st);
-              if (st.installed) refreshModels();
+              if (st.installed) {
+                void refreshModels(true);
+                if (st.authenticated) void refreshUsage(true);
+              }
             }}
             onGoToTerminal={handleOpenLoginTerminal}
           />
         )}
       </main>
+
+      <ScopedWorkspaceModal
+        open={scopedCreateOpen}
+        mode="create"
+        onClose={() => setScopedCreateOpen(false)}
+        onSelectFolder={async (folderName) => {
+          const created = await createSessionNow({ workspaceFolder: folderName });
+          if (created) {
+            setScopedCreateOpen(false);
+          } else {
+            throw new Error('创建对话失败，请稍后重试');
+          }
+        }}
+      />
     </div>
   );
 }

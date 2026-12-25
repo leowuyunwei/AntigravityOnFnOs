@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Folder, FolderOpen, HardDrive, ArrowUp, X, Check, Eye, EyeOff } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Folder, FolderOpen, HardDrive, ArrowUp, X, Check, Eye, EyeOff, Search } from 'lucide-react';
 import { api } from '../api/client';
 import type { BrowseResponse } from '../types';
 
@@ -21,12 +21,14 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
   const [data, setData] = useState<BrowseResponse | null>(null);
   const [manualPath, setManualPath] = useState(initialPath);
   const [showHidden, setShowHidden] = useState(false);
+  const [filterQuery, setFilterQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const loadDir = async (targetPath: string, hidden = showHidden) => {
     setLoading(true);
     setError('');
+    setFilterQuery('');
     try {
       const resp = await api.browseFS(targetPath, hidden);
       setData(resp);
@@ -41,15 +43,41 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
 
   useEffect(() => {
     if (open) {
+      setManualPath(initialPath);
+      setFilterQuery('');
       loadDir(initialPath, showHidden);
     }
-  }, [open]);
+  }, [open, initialPath]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
+
+  const filteredEntries = useMemo(() => {
+    if (!data) return [];
+    const q = filterQuery.trim().toLowerCase();
+    if (!q) return data.entries;
+    return data.entries.filter((entry) => entry.name.toLowerCase().includes(q));
+  }, [data, filterQuery]);
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
-      <div className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div className="flex items-center gap-2">
@@ -130,11 +158,33 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
             </div>
           )}
 
+          {data && data.entries.length > 0 && !loading && (
+            <div className="relative mb-2">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="筛选子文件夹..."
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-7 pl-8 text-xs text-slate-700 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:placeholder-slate-500"
+              />
+              {filterQuery && (
+                <button
+                  type="button"
+                  onClick={() => setFilterQuery('')}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+
           {loading ? (
             <div className="py-12 text-center text-xs text-slate-400">正在读取目录...</div>
-          ) : data && data.entries.length > 0 ? (
+          ) : filteredEntries.length > 0 ? (
             <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-              {data.entries.map((entry) => (
+              {filteredEntries.map((entry) => (
                 <button
                   key={entry.path}
                   onClick={() => loadDir(entry.path)}
@@ -144,6 +194,10 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
                   <span className="truncate">{entry.name}</span>
                 </button>
               ))}
+            </div>
+          ) : data && data.entries.length > 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400 dark:text-slate-500">
+              未找到匹配的子文件夹
             </div>
           ) : (
             <div className="py-12 text-center text-xs text-slate-400 dark:text-slate-500">

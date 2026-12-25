@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   QrCode,
@@ -12,14 +12,22 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
+  ChevronDown,
+  Sparkles,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { ModelOption, WeChatQRStatus, WeChatStatus } from '../types';
+import type { AgyUsage, ModelOption, WeChatQRStatus, WeChatStatus } from '../types';
 import { DirPickerModal } from './DirPickerModal';
+import { ModelEffortMenu } from './ModelEffortMenu';
 import { WeChatIcon } from './ChannelIcons';
+import { resolveSelectionDisplay } from '../utils/modelCatalog';
 
 interface WeChatSettingsCardProps {
   models: ModelOption[];
+  usage?: AgyUsage | null;
+  usageLoading?: boolean;
+  onRefreshModels?: () => void;
+  onRefreshUsage?: () => void;
   defaultWorkspace?: string;
 }
 
@@ -32,6 +40,10 @@ function splitList(raw: string): string[] {
 
 export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
   models,
+  usage,
+  usageLoading = false,
+  onRefreshModels,
+  onRefreshUsage,
   defaultWorkspace,
 }) => {
   const [status, setStatus] = useState<WeChatStatus | null>(null);
@@ -53,6 +65,33 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
   });
   const [cfgDirty, setCfgDirty] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const modelMenuAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (modelMenuAnchorRef.current && !modelMenuAnchorRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [modelMenuOpen]);
+
+  const modelSelectionDisplay = useMemo(
+    () => resolveSelectionDisplay(cfgForm.model, cfgForm.effort, models),
+    [cfgForm.model, cfgForm.effort, models]
+  );
 
   const syncFormFromStatus = useCallback((st: WeChatStatus, force = false) => {
     setCfgDirty((dirty) => {
@@ -458,42 +497,61 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className="mb-1 block text-xs text-slate-700 dark:text-slate-300">模型</label>
-              <select
-                value={cfgForm.model}
-                onChange={(e) => {
-                  setCfgForm({ ...cfgForm, model: e.target.value });
-                  setCfgDirty(true);
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              >
-                <option value="">跟随全局默认</option>
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs text-slate-700 dark:text-slate-300">思考强度</label>
-              <select
-                value={cfgForm.effort}
-                onChange={(e) => {
-                  setCfgForm({ ...cfgForm, effort: e.target.value });
-                  setCfgDirty(true);
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              >
-                <option value="">跟随全局默认</option>
-                <option value="low">低 (low)</option>
-                <option value="medium">中 (medium)</option>
-                <option value="high">高 (high)</option>
-                <option value="xhigh">极高 (xhigh)</option>
-                <option value="max">最大 (max)</option>
-              </select>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs text-slate-700 dark:text-slate-300">
+                模型与思考强度（留空跟随全局默认）
+              </label>
+              <div ref={modelMenuAnchorRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setModelMenuOpen((v) => !v)}
+                  title={modelSelectionDisplay.fullTitle}
+                  className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                    modelMenuOpen
+                      ? 'border-indigo-500 bg-indigo-50/40 text-slate-900 ring-2 ring-indigo-500/15 dark:border-indigo-500/70 dark:bg-indigo-500/10 dark:text-white'
+                      : 'border-slate-300 bg-white text-slate-900 hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:hover:border-slate-600'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                    <span className="truncate font-medium">
+                      {cfgForm.model || cfgForm.effort
+                        ? modelSelectionDisplay.modelName
+                        : '跟随全局默认'}
+                    </span>
+                    {modelSelectionDisplay.effortBadge && (
+                      <span className="shrink-0 rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                        {modelSelectionDisplay.effortBadge}
+                      </span>
+                    )}
+                  </div>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+                      modelMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                <ModelEffortMenu
+                  open={modelMenuOpen}
+                  placement="bottom"
+                  model={cfgForm.model}
+                  effort={cfgForm.effort}
+                  models={models}
+                  usage={usage}
+                  usageLoading={usageLoading}
+                  onSelect={(nextModel, nextEffort) => {
+                    setCfgForm((prev) => ({
+                      ...prev,
+                      model: nextModel,
+                      effort: nextEffort,
+                    }));
+                    setCfgDirty(true);
+                  }}
+                  onClose={() => setModelMenuOpen(false)}
+                  onRefreshModels={onRefreshModels}
+                  onRefreshUsage={onRefreshUsage}
+                />
+              </div>
             </div>
 
             <div>

@@ -21,29 +21,71 @@ type Config struct {
 	AllowDangerousSkip    bool   `json:"allow_dangerous_skip"`
 	DefaultWorkspace      string `json:"default_workspace"`
 	AgyBinaryPath         string `json:"agy_binary_path"`
-	PersistentIdleMinutes int    `json:"persistent_idle_minutes"` // 0 = disabled, default 10
-	AuthDisabled          bool   `json:"auth_disabled"`
-	RemoteControlEnabled  bool   `json:"remote_control_enabled"`
+	PersistentIdleMinutes int               `json:"persistent_idle_minutes"` // 0 = disabled, default 10
+	AuthDisabled          bool              `json:"auth_disabled"`
+	RemoteControlEnabled  bool              `json:"remote_control_enabled"`
+	UserWorkspaces        map[string]string `json:"user_workspaces,omitempty"`
 }
 
 // PublicConfig is the sanitized configuration returned to the frontend.
 type PublicConfig struct {
-	HTTPProxy             string `json:"http_proxy"`
-	HTTPSProxy            string `json:"https_proxy"`
-	NoProxy               string `json:"no_proxy"`
-	DefaultModel          string `json:"default_model"`
-	DefaultEffort         string `json:"default_effort"`
-	DefaultPermissionMode string `json:"default_permission_mode"`
-	AllowDangerousSkip    bool   `json:"allow_dangerous_skip"`
-	DefaultWorkspace      string `json:"default_workspace"`
-	AgyBinaryPath         string `json:"agy_binary_path"`
-	PersistentIdleMinutes int    `json:"persistent_idle_minutes"`
-	AuthDisabled          bool   `json:"auth_disabled"`
-	RemoteControlEnabled  bool   `json:"remote_control_enabled"`
-	PasswordSet           bool   `json:"password_set"`
-	DataDir               string `json:"data_dir"`
-	HomeDir               string `json:"home_dir"`
-	BinDir                string `json:"bin_dir"`
+	HTTPProxy             string            `json:"http_proxy"`
+	HTTPSProxy            string            `json:"https_proxy"`
+	NoProxy               string            `json:"no_proxy"`
+	DefaultModel          string            `json:"default_model"`
+	DefaultEffort         string            `json:"default_effort"`
+	DefaultPermissionMode string            `json:"default_permission_mode"`
+	AllowDangerousSkip    bool              `json:"allow_dangerous_skip"`
+	DefaultWorkspace      string            `json:"default_workspace"`
+	AgyBinaryPath         string            `json:"agy_binary_path"`
+	PersistentIdleMinutes int               `json:"persistent_idle_minutes"`
+	AuthDisabled          bool              `json:"auth_disabled"`
+	RemoteControlEnabled  bool              `json:"remote_control_enabled"`
+	UserWorkspaces        map[string]string `json:"user_workspaces,omitempty"`
+	WorkspaceScoped       bool              `json:"workspace_scoped,omitempty"`
+	WorkspaceRootName     string            `json:"workspace_root_name,omitempty"`
+	PasswordSet           bool              `json:"password_set"`
+	DataDir               string            `json:"data_dir"`
+	HomeDir               string            `json:"home_dir"`
+	BinDir                string            `json:"bin_dir"`
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// WorkspaceRootForUser resolves the admin-assigned scoped workspace root (Folder A)
+// for a given fnOS user identity, returning "" when no override is configured.
+func (c Config) WorkspaceRootForUser(userID, uid, username string) string {
+	if len(c.UserWorkspaces) == 0 {
+		return ""
+	}
+	candidates := make([]string, 0, 4)
+	if v := strings.TrimSpace(uid); v != "" {
+		candidates = append(candidates, v)
+	}
+	if v := strings.TrimSpace(userID); v != "" {
+		candidates = append(candidates, v)
+	}
+	if v := strings.TrimSpace(username); v != "" {
+		candidates = append(candidates, "name:"+v, v)
+	}
+	for _, key := range candidates {
+		if raw, ok := c.UserWorkspaces[key]; ok {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed != "" && filepath.IsAbs(trimmed) {
+				return filepath.Clean(trimmed)
+			}
+		}
+	}
+	return ""
 }
 
 // Paths describes resolved runtime directories for the application.
@@ -144,7 +186,9 @@ func (s *Store) Paths() Paths {
 func (s *Store) Get() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg
+	cfg := s.cfg
+	cfg.UserWorkspaces = cloneStringMap(s.cfg.UserWorkspaces)
+	return cfg
 }
 
 func (s *Store) Public() PublicConfig {
@@ -163,6 +207,7 @@ func (s *Store) Public() PublicConfig {
 		PersistentIdleMinutes: s.cfg.PersistentIdleMinutes,
 		AuthDisabled:          s.cfg.AuthDisabled,
 		RemoteControlEnabled:  s.cfg.RemoteControlEnabled,
+		UserWorkspaces:        cloneStringMap(s.cfg.UserWorkspaces),
 		PasswordSet:           s.cfg.PasswordHash != "",
 		DataDir:               s.paths.DataDir,
 		HomeDir:               s.paths.HomeDir,
@@ -175,6 +220,7 @@ func (s *Store) Update(fn func(*Config)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.cfg
+	next.UserWorkspaces = cloneStringMap(s.cfg.UserWorkspaces)
 	fn(&next)
 	if err := s.saveConfigLocked(next); err != nil {
 		return err

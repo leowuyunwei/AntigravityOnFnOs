@@ -57,6 +57,7 @@ type Session struct {
 	OwnerUsername  string    `json:"owner_username,omitempty"`
 	ConversationID string    `json:"conversation_id,omitempty"`
 	Workspace      string    `json:"workspace"`
+	WorkspaceLabel string    `json:"workspace_label,omitempty"`
 	ExtraDirs      []string  `json:"extra_dirs,omitempty"`
 	Model          string    `json:"model,omitempty"`
 	Effort         string    `json:"effort,omitempty"`
@@ -75,6 +76,7 @@ type Summary struct {
 	OwnerUsername  string    `json:"owner_username,omitempty"`
 	ConversationID string    `json:"conversation_id,omitempty"`
 	Workspace      string    `json:"workspace"`
+	WorkspaceLabel string    `json:"workspace_label,omitempty"`
 	ExtraDirs      []string  `json:"extra_dirs,omitempty"`
 	Model          string    `json:"model,omitempty"`
 	Effort         string    `json:"effort,omitempty"`

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -120,9 +121,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handleUpdateSettings))
 	s.mux.HandleFunc("POST /api/settings/test-proxy", s.requireAdmin(s.handleTestProxy))
+	s.mux.HandleFunc("GET /api/users", s.requireAdmin(s.handleListUsers))
 
 	s.mux.HandleFunc("GET /api/agy/status", s.requireAuth(s.handleAgyStatus))
 	s.mux.HandleFunc("GET /api/agy/models", s.requireAuth(s.handleAgyModels))
+	s.mux.HandleFunc("GET /api/agy/usage", s.requireAuth(s.handleAgyUsage))
 	s.mux.HandleFunc("POST /api/agy/install", s.requireAdmin(s.handleAgyInstall))
 
 	s.mux.HandleFunc("GET /api/remote-control/status", s.requireAdmin(s.handleRemoteControlStatus))
@@ -133,6 +136,8 @@ func (s *Server) registerRoutes() {
 	s.registerTelegramRoutes()
 
 	s.mux.HandleFunc("GET /api/fs/browse", s.requireAuth(s.handleFSBrowse))
+	s.mux.HandleFunc("GET /api/workspace/folders", s.requireAuth(s.handleListWorkspaceFolders))
+	s.mux.HandleFunc("POST /api/workspace/folders", s.requireAuth(s.handleCreateWorkspaceFolder))
 
 	s.mux.HandleFunc("POST /api/uploads", s.requireAuth(s.handleUploadFile))
 	s.mux.HandleFunc("GET /api/uploads/{sessionId}/{filename}", s.requireAuth(s.handleServeUpload))
@@ -338,28 +343,66 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"ticket": ticket})
 }
 
-func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.cfgStore.Public())
+func (s *Server) publicSettingsForRequest(r *http.Request) config.PublicConfig {
+	pub := s.cfgStore.Public()
+	user := s.currentUser(r)
+	rootA := s.userWorkspaceRoot(user)
+	if rootA != "" {
+		pub.WorkspaceScoped = true
+		pub.WorkspaceRootName = filepath.Base(rootA)
+	}
+	if user.FromGateway && !user.IsAdmin {
+		pub.UserWorkspaces = nil
+		if rootA != "" {
+			pub.DefaultWorkspace = ""
+		}
+	}
+	return pub
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.publicSettingsForRequest(r))
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		HTTPProxy             *string `json:"http_proxy"`
-		HTTPSProxy            *string `json:"https_proxy"`
-		NoProxy               *string `json:"no_proxy"`
-		DefaultModel          *string `json:"default_model"`
-		DefaultEffort         *string `json:"default_effort"`
-		DefaultPermissionMode *string `json:"default_permission_mode"`
-		AllowDangerousSkip    *bool   `json:"allow_dangerous_skip"`
-		DefaultWorkspace      *string `json:"default_workspace"`
-		AgyBinaryPath         *string `json:"agy_binary_path"`
-		PersistentIdleMinutes *int    `json:"persistent_idle_minutes"`
-		AuthDisabled          *bool   `json:"auth_disabled"`
-		RemoteControlEnabled  *bool   `json:"remote_control_enabled"`
+		HTTPProxy             *string            `json:"http_proxy"`
+		HTTPSProxy            *string            `json:"https_proxy"`
+		NoProxy               *string            `json:"no_proxy"`
+		DefaultModel          *string            `json:"default_model"`
+		DefaultEffort         *string            `json:"default_effort"`
+		DefaultPermissionMode *string            `json:"default_permission_mode"`
+		AllowDangerousSkip    *bool              `json:"allow_dangerous_skip"`
+		DefaultWorkspace      *string            `json:"default_workspace"`
+		AgyBinaryPath         *string            `json:"agy_binary_path"`
+		PersistentIdleMinutes *int               `json:"persistent_idle_minutes"`
+		AuthDisabled          *bool              `json:"auth_disabled"`
+		RemoteControlEnabled  *bool              `json:"remote_control_enabled"`
+		UserWorkspaces        *map[string]string `json:"user_workspaces"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
+	}
+
+	var cleanedUserWS map[string]string
+	if body.UserWorkspaces != nil {
+		cleaned := make(map[string]string, len(*body.UserWorkspaces))
+		for k, v := range *body.UserWorkspaces {
+			key := strings.TrimSpace(k)
+			val := strings.TrimSpace(v)
+			if key == "" || val == "" {
+				continue
+			}
+			if !filepath.IsAbs(val) || strings.ContainsRune(val, 0) {
+				writeError(w, http.StatusBadRequest, "用户工作区目录必须为绝对路径")
+				return
+			}
+			cleaned[key] = filepath.Clean(val)
+		}
+		if len(cleaned) > 0 {
+			cleanedUserWS = cleaned
+		}
 	}
 
 	if body.AuthDisabled != nil && !*body.AuthDisabled && !s.authMgr.IsInitialized() {
@@ -420,6 +463,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if body.RemoteControlEnabled != nil {
 			c.RemoteControlEnabled = *body.RemoteControlEnabled
 		}
+		if body.UserWorkspaces != nil {
+			c.UserWorkspaces = cleanedUserWS
+		}
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -454,7 +500,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			s.authMgr.SetSessionCookie(w, r, token)
 		}
 	}
-	writeJSON(w, http.StatusOK, s.cfgStore.Public())
+	writeJSON(w, http.StatusOK, s.publicSettingsForRequest(r))
 }
 
 func (s *Server) handleRemoteControlStatus(w http.ResponseWriter, _ *http.Request) {
@@ -503,12 +549,21 @@ func (s *Server) handleAgyStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAgyModels(w http.ResponseWriter, r *http.Request) {
-	models, err := s.agyMgr.ListModels(r.Context())
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
+	force := q == "1" || q == "true"
+	models, err := s.agyMgr.ListModelsWithRefresh(r.Context(), force)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"models": []agy.ModelOption{}, "error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+
+func (s *Server) handleAgyUsage(w http.ResponseWriter, r *http.Request) {
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
+	force := q == "1" || q == "true"
+	rep := s.agyMgr.GetUsage(r.Context(), force)
+	writeJSON(w, http.StatusOK, rep)
 }
 
 func (s *Server) handleAgyInstall(w http.ResponseWriter, r *http.Request) {
@@ -541,6 +596,21 @@ func (s *Server) handleAgyInstall(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFSBrowse(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
 	showHidden := r.URL.Query().Get("hidden") == "true"
+	user := s.currentUser(r)
+	rootA := s.userWorkspaceRoot(user)
+	if user.FromGateway && !user.IsAdmin && rootA != "" {
+		resp, err := fsapi.BrowseScoped(rootA, target, showHidden)
+		if err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, fsapi.ErrOutsideRoot) {
+				code = http.StatusForbidden
+			}
+			writeError(w, code, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	resp, err := fsapi.Browse(s.cfgStore.Paths(), target, showHidden)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -562,22 +632,54 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		list[i].Running = s.runMgr.IsRunning(list[i].ID)
 	}
+	list = s.decorateSummariesForUser(user, list)
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Title          string   `json:"title"`
-		Workspace      string   `json:"workspace"`
-		ExtraDirs      []string `json:"extra_dirs"`
-		Model          string   `json:"model"`
-		Effort         string   `json:"effort"`
-		PermissionMode string   `json:"permission_mode"`
+		Title           string   `json:"title"`
+		Workspace       string   `json:"workspace"`
+		WorkspaceFolder *string  `json:"workspace_folder"`
+		ExtraDirs       []string `json:"extra_dirs"`
+		Model           string   `json:"model"`
+		Effort          string   `json:"effort"`
+		PermissionMode  string   `json:"permission_mode"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
 	cfg := s.cfgStore.Get()
-	if body.Workspace == "" {
+	user := s.currentUser(r)
+	rootA := s.userWorkspaceRoot(user)
+	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
+
+	if rootA != "" {
+		if body.WorkspaceFolder != nil {
+			resolved, err := fsapi.ResolveScopedWorkspace(rootA, *body.WorkspaceFolder)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			body.Workspace = resolved
+		} else if strings.TrimSpace(body.Workspace) != "" {
+			if strictScoped && !fsapi.IsWithinRoot(rootA, body.Workspace) {
+				writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+				return
+			}
+			body.Workspace = filepath.Clean(strings.TrimSpace(body.Workspace))
+		} else {
+			body.Workspace = rootA
+		}
+		if strictScoped {
+			for _, d := range body.ExtraDirs {
+				trimmed := strings.TrimSpace(d)
+				if trimmed != "" && !fsapi.IsWithinRoot(rootA, trimmed) {
+					writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+					return
+				}
+			}
+		}
+	} else if body.Workspace == "" {
 		body.Workspace = cfg.DefaultWorkspace
 	}
 	if body.Model == "" {
@@ -590,18 +692,17 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		body.PermissionMode = cfg.DefaultPermissionMode
 	}
 
-	user := s.currentUser(r)
 	sess, err := s.sessStore.CreateWithOwner(user.ID, user.Username, body.Title, body.Workspace, body.ExtraDirs, body.Model, body.Effort, body.PermissionMode)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, sess)
+	writeJSON(w, http.StatusCreated, s.decorateSessionForUser(user, sess))
 }
 
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sess, _, err := s.getAccessibleSession(r, id)
+	sess, user, err := s.getAccessibleSession(r, id)
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
@@ -611,14 +712,15 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sessionDetailResponse{
-		Session:   sess,
+		Session:   s.decorateSessionForUser(user, sess),
 		ActiveRun: s.runMgr.Snapshot(id),
 	})
 }
 
 func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, _, err := s.getAccessibleSession(r, id); err != nil {
+	_, user, err := s.getAccessibleSession(r, id)
+	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
 			return
@@ -627,24 +729,53 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title          *string   `json:"title"`
-		Workspace      *string   `json:"workspace"`
-		ExtraDirs      *[]string `json:"extra_dirs"`
-		Model          *string   `json:"model"`
-		Effort         *string   `json:"effort"`
-		PermissionMode *string   `json:"permission_mode"`
+		Title           *string   `json:"title"`
+		Workspace       *string   `json:"workspace"`
+		WorkspaceFolder *string   `json:"workspace_folder"`
+		ExtraDirs       *[]string `json:"extra_dirs"`
+		Model           *string   `json:"model"`
+		Effort          *string   `json:"effort"`
+		PermissionMode  *string   `json:"permission_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
 
+	rootA := s.userWorkspaceRoot(user)
+	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
+	var resolvedWS *string
+	if rootA != "" && body.WorkspaceFolder != nil {
+		resolved, resErr := fsapi.ResolveScopedWorkspace(rootA, *body.WorkspaceFolder)
+		if resErr != nil {
+			writeError(w, http.StatusBadRequest, resErr.Error())
+			return
+		}
+		resolvedWS = &resolved
+	} else if body.Workspace != nil {
+		ws := strings.TrimSpace(*body.Workspace)
+		if strictScoped && ws != "" && !fsapi.IsWithinRoot(rootA, ws) {
+			writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+			return
+		}
+		resolvedWS = &ws
+	}
+	if strictScoped && body.ExtraDirs != nil {
+		for _, d := range *body.ExtraDirs {
+			trimmed := strings.TrimSpace(d)
+			if trimmed != "" && !fsapi.IsWithinRoot(rootA, trimmed) {
+				writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+				return
+			}
+		}
+	}
+
 	sess, err := s.sessStore.Update(id, func(sess *session.Session) {
 		if body.Title != nil && strings.TrimSpace(*body.Title) != "" {
 			sess.Title = strings.TrimSpace(*body.Title)
 		}
-		if body.Workspace != nil {
-			sess.Workspace = strings.TrimSpace(*body.Workspace)
+		if resolvedWS != nil {
+			sess.Workspace = *resolvedWS
 		}
 		if body.ExtraDirs != nil {
 			sess.ExtraDirs = append([]string(nil), (*body.ExtraDirs)...)
@@ -668,7 +799,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sessionDetailResponse{
-		Session:   sess,
+		Session:   s.decorateSessionForUser(user, sess),
 		ActiveRun: s.runMgr.Snapshot(id),
 	})
 }
@@ -698,7 +829,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sess, _, err := s.getAccessibleSession(r, id)
+	sess, user, err := s.getAccessibleSession(r, id)
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
@@ -727,6 +858,24 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rootA := s.userWorkspaceRoot(user)
+	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
+	if strictScoped {
+		if body.Workspace != "" && !fsapi.IsWithinRoot(rootA, body.Workspace) {
+			writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+			return
+		}
+		if body.ExtraDirs != nil {
+			for _, d := range body.ExtraDirs {
+				trimmed := strings.TrimSpace(d)
+				if trimmed != "" && !fsapi.IsWithinRoot(rootA, trimmed) {
+					writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+					return
+				}
+			}
+		}
+	}
+
 	// Reserve an active run before mutating the session so concurrent requests
 	// fail fast with 409 without appending duplicate user messages.
 	run, err := s.runMgr.Reserve(id, sess.ConversationID)
@@ -748,6 +897,9 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	sess, err = s.sessStore.Update(id, func(cur *session.Session) {
 		if body.Workspace != "" {
 			cur.Workspace = body.Workspace
+		}
+		if strictScoped && (cur.Workspace == "" || !fsapi.IsWithinRoot(rootA, cur.Workspace)) {
+			cur.Workspace = rootA
 		}
 		if body.ExtraDirs != nil {
 			cur.ExtraDirs = append([]string(nil), body.ExtraDirs...)

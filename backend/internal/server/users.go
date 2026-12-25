@@ -1,0 +1,257 @@
+package server
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/fsapi"
+	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/session"
+)
+
+// NASUser represents an assignable fnOS NAS user discovered from system/sessions/config.
+type NASUser struct {
+	ID        string `json:"id"`
+	UID       string `json:"uid,omitempty"`
+	Username  string `json:"username,omitempty"`
+	IsCurrent bool   `json:"is_current,omitempty"`
+	Source    string `json:"source,omitempty"` // system | session | config
+}
+
+// parsePasswdUsers extracts standard NAS user accounts (UID 1000..59999) from /etc/passwd.
+// Note: fnOS NAS accounts commonly use /usr/sbin/nologin, so login shell is intentionally not filtered out.
+func parsePasswdUsers(r io.Reader) []NASUser {
+	var users []NASUser
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.Split(line, ":")
+		if len(parts) < 3 {
+			continue
+		}
+		username := strings.TrimSpace(parts[0])
+		uidStr := strings.TrimSpace(parts[2])
+		if username == "" || username == "nobody" || username == "nfsnobody" {
+			continue
+		}
+		uid, err := strconv.Atoi(uidStr)
+		if err != nil || uid < 1000 || uid >= 60000 {
+			continue
+		}
+		users = append(users, NASUser{
+			ID:       uidStr,
+			UID:      uidStr,
+			Username: username,
+			Source:   "system",
+		})
+	}
+	return users
+}
+
+func (s *Server) discoverNASUsers(current RequestUser) []NASUser {
+	byID := make(map[string]*NASUser)
+	byName := make(map[string]string)
+
+	upsert := func(u NASUser) {
+		u.ID = strings.TrimSpace(u.ID)
+		u.UID = strings.TrimSpace(u.UID)
+		u.Username = strings.TrimSpace(u.Username)
+		if u.ID == "" {
+			return
+		}
+		if existing, ok := byID[u.ID]; ok {
+			if existing.Username == "" && u.Username != "" {
+				existing.Username = u.Username
+				byName[u.Username] = existing.ID
+			}
+			if existing.UID == "" && u.UID != "" {
+				existing.UID = u.UID
+			}
+			return
+		}
+		// Avoid creating a duplicate "name:<user>" entry when the same username is already mapped by UID.
+		if strings.HasPrefix(u.ID, "name:") && u.Username != "" {
+			if _, exists := byName[u.Username]; exists {
+				return
+			}
+		}
+		cp := u
+		byID[cp.ID] = &cp
+		if cp.Username != "" {
+			byName[cp.Username] = cp.ID
+		}
+	}
+
+	// 1. System /etc/passwd users
+	if f, err := os.Open("/etc/passwd"); err == nil {
+		for _, u := range parsePasswdUsers(f) {
+			upsert(u)
+		}
+		_ = f.Close()
+	}
+
+	// 2. Historical session owners
+	for _, sum := range s.sessStore.List() {
+		if sum.OwnerID == "" {
+			continue
+		}
+		uid := ""
+		if _, err := strconv.Atoi(sum.OwnerID); err == nil {
+			uid = sum.OwnerID
+		}
+		upsert(NASUser{
+			ID:       sum.OwnerID,
+			UID:      uid,
+			Username: sum.OwnerUsername,
+			Source:   "session",
+		})
+	}
+
+	// 3. Existing config overrides
+	cfg := s.cfgStore.Get()
+	for key := range cfg.UserWorkspaces {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" {
+			continue
+		}
+		u := NASUser{ID: trimmed, Source: "config"}
+		if strings.HasPrefix(trimmed, "name:") {
+			u.Username = strings.TrimPrefix(trimmed, "name:")
+		} else if _, err := strconv.Atoi(trimmed); err == nil {
+			u.UID = trimmed
+		} else {
+			u.Username = trimmed
+		}
+		upsert(u)
+	}
+
+	// 4. Current gateway user if not already present
+	if current.FromGateway && current.ID != "" {
+		upsert(NASUser{
+			ID:       current.ID,
+			UID:      current.UID,
+			Username: current.Username,
+			Source:   "session",
+		})
+	}
+
+	users := make([]NASUser, 0, len(byID))
+	for _, u := range byID {
+		if current.FromGateway && (u.ID == current.ID || (current.UID != "" && u.UID == current.UID)) {
+			u.IsCurrent = true
+		}
+		users = append(users, *u)
+	}
+
+	sort.Slice(users, func(i, j int) bool {
+		// Show other users before the current admin so family accounts appear first.
+		if users[i].IsCurrent != users[j].IsCurrent {
+			return !users[i].IsCurrent
+		}
+		ui, erri := strconv.Atoi(users[i].UID)
+		uj, errj := strconv.Atoi(users[j].UID)
+		if erri == nil && errj == nil && ui != uj {
+			return ui < uj
+		}
+		if users[i].Username != users[j].Username {
+			return strings.ToLower(users[i].Username) < strings.ToLower(users[j].Username)
+		}
+		return users[i].ID < users[j].ID
+	})
+
+	return users
+}
+
+func (s *Server) userWorkspaceRoot(user RequestUser) string {
+	if !user.FromGateway {
+		return ""
+	}
+	return s.cfgStore.Get().WorkspaceRootForUser(user.ID, user.UID, user.Username)
+}
+
+func (s *Server) decorateSessionForUser(user RequestUser, sess *session.Session) *session.Session {
+	if sess == nil {
+		return nil
+	}
+	rootA := s.userWorkspaceRoot(user)
+	if rootA == "" {
+		return sess
+	}
+	cp := *sess
+	cp.WorkspaceLabel = fsapi.FormatWorkspaceLabel(rootA, sess.Workspace)
+	return &cp
+}
+
+func (s *Server) decorateSummariesForUser(user RequestUser, list []session.Summary) []session.Summary {
+	rootA := s.userWorkspaceRoot(user)
+	if rootA == "" || len(list) == 0 {
+		return list
+	}
+	out := make([]session.Summary, len(list))
+	copy(out, list)
+	for i := range out {
+		out[i].WorkspaceLabel = fsapi.FormatWorkspaceLabel(rootA, out[i].Workspace)
+	}
+	return out
+}
+
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
+	users := s.discoverNASUsers(s.currentUser(r))
+	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+func (s *Server) handleListWorkspaceFolders(w http.ResponseWriter, r *http.Request) {
+	rootA := s.userWorkspaceRoot(s.currentUser(r))
+	if rootA == "" {
+		writeJSON(w, http.StatusOK, fsapi.ScopedFoldersResponse{
+			Scoped:  false,
+			Folders: []fsapi.ScopedFolder{},
+		})
+		return
+	}
+	resp, err := fsapi.ListScopedFolders(rootA)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleCreateWorkspaceFolder(w http.ResponseWriter, r *http.Request) {
+	rootA := s.userWorkspaceRoot(s.currentUser(r))
+	if rootA == "" {
+		writeError(w, http.StatusBadRequest, "当前账号未启用专属工作区")
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	folder, targetPath, err := fsapi.CreateScopedFolder(rootA, body.Name)
+	if err != nil {
+		if errors.Is(err, fsapi.ErrFolderExists) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"folder":    folder,
+		"root_name": filepath.Base(rootA),
+		"label":     fsapi.FormatWorkspaceLabel(rootA, targetPath),
+	})
+}
