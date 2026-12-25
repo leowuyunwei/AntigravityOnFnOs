@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -262,6 +263,9 @@ func (s *Store) load() error {
 	}
 	for _, sess := range list {
 		if sess.ID != "" {
+			if sess.Messages == nil {
+				sess.Messages = []Message{}
+			}
 			s.sessions[sess.ID] = sess
 		}
 	}
@@ -269,6 +273,9 @@ func (s *Store) load() error {
 }
 
 func (s *Store) saveLocked() error {
+	if err := os.MkdirAll(filepath.Dir(s.filePath), 0o750); err != nil {
+		return err
+	}
 	list := make([]*Session, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		list = append(list, sess)
@@ -288,9 +295,36 @@ func (s *Store) saveLocked() error {
 }
 
 func cloneSession(src *Session) *Session {
-	raw, _ := json.Marshal(src)
-	var dst Session
-	_ = json.Unmarshal(raw, &dst)
+	if src == nil {
+		return nil
+	}
+	dst := *src
+	if src.ArchivedAt != nil {
+		t := *src.ArchivedAt
+		dst.ArchivedAt = &t
+	}
+	if src.ExtraDirs != nil {
+		dst.ExtraDirs = append([]string(nil), src.ExtraDirs...)
+	}
+	if src.Messages != nil {
+		dst.Messages = make([]Message, len(src.Messages))
+		for i, m := range src.Messages {
+			cm := m
+			if m.Attachments != nil {
+				cm.Attachments = append([]Attachment(nil), m.Attachments...)
+			}
+			if m.ToolCalls != nil {
+				cm.ToolCalls = append([]ToolCall(nil), m.ToolCalls...)
+			}
+			if m.Usage != nil {
+				u := *m.Usage
+				cm.Usage = &u
+			}
+			dst.Messages[i] = cm
+		}
+	} else {
+		dst.Messages = []Message{}
+	}
 	return &dst
 }
 

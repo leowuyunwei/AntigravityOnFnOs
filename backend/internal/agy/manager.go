@@ -88,7 +88,6 @@ type ProxyTestResult struct {
 
 type Manager struct {
 	cfgStore     *config.Store
-	pool         *workerPool
 	acpPool      *acpPool
 	rc           *remoteControlSupervisor
 	permsMu      sync.Mutex
@@ -138,7 +137,6 @@ type Manager struct {
 func NewManager(cfgStore *config.Store) *Manager {
 	m := &Manager{
 		cfgStore:     cfgStore,
-		pool:         newWorkerPool(),
 		acpPool:      newACPPool(),
 		pendingPerms: make(map[string]*pendingPermission),
 	}
@@ -180,18 +178,12 @@ func (m *Manager) RemoteControlStatus() RemoteControlStatus {
 }
 
 func (m *Manager) CloseSession(sessionID string) {
-	if m.pool != nil {
-		m.pool.closeSession(sessionID)
-	}
 	if m.acpPool != nil {
 		m.acpPool.closeSession(sessionID)
 	}
 }
 
 func (m *Manager) CloseChatPool() {
-	if m.pool != nil {
-		m.pool.closeAll()
-	}
 	if m.acpPool != nil {
 		m.acpPool.closeAll()
 	}

@@ -171,8 +171,17 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "写入文件失败")
 		return
 	}
-	writtenRest, err := io.Copy(dst, io.LimitReader(file, maxUploadSize))
+	remaining := maxUploadSize - int64(writtenHead)
+	if remaining < 0 {
+		remaining = 0
+	}
+	writtenRest, err := copyWithLimit(dst, file, remaining)
 	_ = dst.Close()
+	if errors.Is(err, errUploadTooLarge) {
+		_ = os.Remove(destPath)
+		writeError(w, http.StatusRequestEntityTooLarge, "文件超过 20MB 大小限制")
+		return
+	}
 	if err != nil {
 		_ = os.Remove(destPath)
 		writeError(w, http.StatusInternalServerError, "写入文件失败")
@@ -189,6 +198,34 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		IsImage:  isImage,
 	}
 	writeJSON(w, http.StatusOK, att)
+}
+
+var errUploadTooLarge = errors.New("upload exceeds maximum allowed size")
+
+func copyWithLimit(dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	n, err := io.Copy(dst, io.LimitReader(src, limit+1))
+	if err != nil {
+		return n, err
+	}
+	if n > limit {
+		return n, errUploadTooLarge
+	}
+	return n, nil
+}
+
+// cleanupSessionUploads removes uploaded attachments belonging to a deleted session.
+func (s *Server) cleanupSessionUploads(sessionID string) {
+	seg, ok := validatePathSegment(strings.TrimSpace(sessionID))
+	if !ok || seg == "shared" {
+		return
+	}
+	base := s.uploadsBaseDir()
+	target := filepath.Join(base, seg)
+	rel, err := filepath.Rel(base, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return
+	}
+	_ = os.RemoveAll(target)
 }
 
 func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {

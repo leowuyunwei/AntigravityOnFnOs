@@ -654,6 +654,21 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func normalizePermissionMode(raw string, allowBypass bool) (string, bool) {
+	mode := strings.TrimSpace(raw)
+	switch mode {
+	case "default", "accept-edits", "plan":
+		return mode, true
+	case "bypass":
+		if allowBypass {
+			return "bypass", true
+		}
+		return "default", true
+	default:
+		return "", false
+	}
+}
+
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title           string   `json:"title"`
@@ -708,6 +723,11 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.PermissionMode == "" {
 		body.PermissionMode = cfg.DefaultPermissionMode
+	}
+	if mode, ok := normalizePermissionMode(body.PermissionMode, cfg.AllowDangerousSkip); ok {
+		body.PermissionMode = mode
+	} else {
+		body.PermissionMode = "default"
 	}
 
 	sess, err := s.sessStore.CreateWithOwner(user.ID, user.Username, body.Title, body.Workspace, body.ExtraDirs, body.Model, body.Effort, body.PermissionMode)
@@ -814,7 +834,9 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 			sess.Effort = strings.TrimSpace(*body.Effort)
 		}
 		if body.PermissionMode != nil {
-			sess.PermissionMode = strings.TrimSpace(*body.PermissionMode)
+			if mode, ok := normalizePermissionMode(*body.PermissionMode, s.cfgStore.Get().AllowDangerousSkip); ok {
+				sess.PermissionMode = mode
+			}
 		}
 		if body.Archived != nil {
 			if *body.Archived {
@@ -873,6 +895,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.cleanupSessionUploads(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -964,7 +987,9 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 			cur.Effort = body.Effort
 		}
 		if body.PermissionMode != "" {
-			cur.PermissionMode = body.PermissionMode
+			if mode, ok := normalizePermissionMode(body.PermissionMode, s.cfgStore.Get().AllowDangerousSkip); ok {
+				cur.PermissionMode = mode
+			}
 		}
 		if len(cur.Messages) == 0 && (cur.Title == "" || cur.Title == "新对话") {
 			titleSrc := prompt
