@@ -336,6 +336,21 @@ export default function App() {
     }
   };
 
+  const handlePinSession = useCallback(
+    async (id: string, pinned: boolean) => {
+      try {
+        const updated = await api.updateSession(id, { pinned });
+        if (activeSessionIdRef.current === id) {
+          setActiveSession(updated);
+        }
+        await refreshSessionsList();
+      } catch {
+        // ignore
+      }
+    },
+    [refreshSessionsList]
+  );
+
   const handleArchiveSession = useCallback(
     async (id: string, archived: boolean) => {
       const seq = ++selectSeqRef.current;
@@ -517,6 +532,7 @@ export default function App() {
         archivedCount={archivedCount}
         onChangeSessionFilter={handleChangeSessionFilter}
         onArchiveSession={handleArchiveSession}
+        onPinSession={handlePinSession}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         agyStatus={agyStatus}
@@ -557,6 +573,7 @@ export default function App() {
             onSessionUpdated={handleSessionUpdated}
             onCreateSession={createSessionNow}
             onArchiveSession={handleArchiveSession}
+            onPinSession={handlePinSession}
             onOpenInTerminal={handleOpenInTerminal}
             onGoToSettings={() => isAdmin && setActiveTab('settings')}
             onGoToTerminal={handleOpenLoginTerminal}

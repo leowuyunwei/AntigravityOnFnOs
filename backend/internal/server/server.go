@@ -774,6 +774,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		Model           *string   `json:"model"`
 		Effort          *string   `json:"effort"`
 		PermissionMode  *string   `json:"permission_mode"`
+		Pinned          *bool     `json:"pinned"`
 		Archived        *bool     `json:"archived"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -809,7 +810,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	onlyArchiveMeta := body.Archived != nil &&
+	onlyArchiveMeta := (body.Archived != nil || body.Pinned != nil) &&
 		body.Title == nil &&
 		resolvedWS == nil &&
 		body.ExtraDirs == nil &&
@@ -838,6 +839,9 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 				sess.PermissionMode = mode
 			}
 		}
+		if body.Pinned != nil {
+			sess.Pinned = *body.Pinned
+		}
 		if body.Archived != nil {
 			if *body.Archived {
 				if !sess.Archived || sess.ArchivedAt == nil {
@@ -845,6 +849,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 					sess.ArchivedAt = &now
 				}
 				sess.Archived = true
+				sess.Pinned = false
 			} else {
 				sess.Archived = false
 				sess.ArchivedAt = nil

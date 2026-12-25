@@ -18,6 +18,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Pin,
+  PinOff,
   RotateCcw,
   Sparkles,
   AlertTriangle,
@@ -268,6 +270,7 @@ interface ChatViewProps {
   onSessionUpdated: (sess: ChatSession) => void;
   onCreateSession: (opts?: { workspaceFolder?: string }) => Promise<ChatSession | null>;
   onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
+  onPinSession?: (id: string, pinned: boolean) => Promise<void>;
   onOpenInTerminal: (workspace: string, conversationId?: string) => void;
   onGoToSettings: () => void;
   onGoToTerminal: () => void;
@@ -417,6 +420,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSessionUpdated,
   onCreateSession,
   onArchiveSession,
+  onPinSession,
   onOpenInTerminal,
   onGoToSettings,
   onGoToTerminal,
@@ -1055,7 +1059,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setUploadError(null);
     let active = session;
     if (!active) {
-      active = await onCreateSession();
+      active = await onCreateSession(
+        isScoped ? { workspaceFolder: pendingFolder ?? '' } : undefined
+      );
       if (!active) {
         setUploadError('无法创建会话以保存附件');
         return;
@@ -1307,6 +1313,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [messages, draftMsg]
   );
 
+  const sessionTokenStats = useMemo(() => {
+    let inputTok = 0;
+    let outputTok = 0;
+    let totalTok = 0;
+    for (const m of messages) {
+      if (m.usage) {
+        inputTok += m.usage.input_tokens ?? 0;
+        outputTok += m.usage.output_tokens ?? 0;
+        totalTok += m.usage.total_tokens ?? 0;
+      }
+    }
+    if (totalTok === 0) totalTok = inputTok + outputTok;
+    return { inputTok, outputTok, totalTok };
+  }, [messages]);
+
   // Load direct subfolders of Folder A for the friendly welcome screen when scoped
   useEffect(() => {
     if (!isScoped || messages.length > 0) return;
@@ -1486,6 +1507,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <span className="truncate">单次执行模式</span>
               )}
             </button>
+
+            {messages.length > 0 && (
+              <span
+                title={`累计输入 ${sessionTokenStats.inputTok} · 输出 ${sessionTokenStats.outputTok} · 总计 ${sessionTokenStats.totalTok} tokens`}
+                className="hidden shrink-0 items-center rounded-full border border-slate-200/90 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-500 tabular-nums md:inline-flex dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400"
+              >
+                {messages.length} 条
+                {sessionTokenStats.totalTok > 0
+                  ? ` · ${
+                      sessionTokenStats.totalTok >= 1000
+                        ? `${(sessionTokenStats.totalTok / 1000).toFixed(1)}k`
+                        : sessionTokenStats.totalTok
+                    } tok`
+                  : ''}
+              </span>
+            )}
+
+            {session && !session.archived && onPinSession && (
+              <button
+                type="button"
+                onClick={() => void onPinSession(session.id, !session.pinned)}
+                className={`flex shrink-0 items-center justify-center rounded-full border p-1.5 transition ${
+                  session.pinned
+                    ? 'border-amber-300 bg-amber-50 text-amber-600 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-400'
+                    : 'border-slate-200 bg-white text-slate-500 hover:border-amber-300 hover:text-amber-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-amber-500/40'
+                }`}
+                title={session.pinned ? '取消置顶会话' : '置顶当前会话'}
+                aria-label={session.pinned ? '取消置顶会话' : '置顶当前会话'}
+              >
+                {session.pinned ? (
+                  <PinOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Pin className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
 
             {messages.length > 0 && (
               <button

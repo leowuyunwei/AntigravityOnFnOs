@@ -63,6 +63,7 @@ type Session struct {
 	Model          string    `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
 	PermissionMode string     `json:"permission_mode,omitempty"`
+	Pinned         bool       `json:"pinned,omitempty"`
 	Archived       bool       `json:"archived,omitempty"`
 	ArchivedAt     *time.Time `json:"archived_at,omitempty"`
 	Messages       []Message  `json:"messages"`
@@ -84,6 +85,7 @@ type Summary struct {
 	Model          string     `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
 	PermissionMode string     `json:"permission_mode,omitempty"`
+	Pinned         bool       `json:"pinned,omitempty"`
 	Archived       bool       `json:"archived,omitempty"`
 	ArchivedAt     *time.Time `json:"archived_at,omitempty"`
 	MessageCount   int        `json:"message_count"`
@@ -139,6 +141,7 @@ func (s *Store) ListFiltered(include func(*Session) bool) []Summary {
 			Model:          sess.Model,
 			Effort:         sess.Effort,
 			PermissionMode: sess.PermissionMode,
+			Pinned:         sess.Pinned,
 			Archived:       sess.Archived,
 			ArchivedAt:     archivedAt,
 			MessageCount:   len(sess.Messages),
@@ -147,6 +150,9 @@ func (s *Store) ListFiltered(include func(*Session) bool) []Summary {
 		})
 	}
 	sort.Slice(list, func(i, j int) bool {
+		if list[i].Pinned != list[j].Pinned {
+			return list[i].Pinned
+		}
 		return list[i].UpdatedAt.After(list[j].UpdatedAt)
 	})
 	return list

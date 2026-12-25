@@ -335,6 +335,7 @@ export interface SessionSummary {
   model?: string;
   effort?: string;
   permission_mode?: string;
+  pinned?: boolean;
   archived?: boolean;
   archived_at?: string;
   message_count: number;
@@ -372,6 +373,7 @@ export interface ChatSession {
   model?: string;
   effort?: string;
   permission_mode?: string;
+  pinned?: boolean;
   archived?: boolean;
   archived_at?: string;
   messages: ChatMessage[];

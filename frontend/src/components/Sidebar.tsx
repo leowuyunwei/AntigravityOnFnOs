@@ -20,6 +20,8 @@ import {
   PanelLeftOpen,
   Archive,
   ArchiveRestore,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 import type { ActiveTab, AgyStatus, AgyUsage, CurrentUser, SessionSummary, ThemeMode } from '../types';
 import { WeChatIcon, TelegramIcon } from './ChannelIcons';
@@ -38,6 +40,7 @@ interface SidebarProps {
   archivedCount?: number;
   onChangeSessionFilter?: (filter: 'active' | 'archived') => void;
   onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
+  onPinSession?: (id: string, pinned: boolean) => Promise<void>;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   agyStatus: AgyStatus | null;
@@ -55,9 +58,10 @@ interface SidebarProps {
   onCloseMobile: () => void;
 }
 
-type DateGroupKey = 'today' | 'week' | 'earlier';
+type DateGroupKey = 'pinned' | 'today' | 'week' | 'earlier';
 
 const DATE_GROUP_LABELS: Record<DateGroupKey, string> = {
+  pinned: '已置顶',
   today: '今天',
   week: '最近 7 天',
   earlier: '更早',
@@ -118,6 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   archivedCount = 0,
   onChangeSessionFilter,
   onArchiveSession,
+  onPinSession,
   collapsed = false,
   onToggleCollapse,
   agyStatus,
@@ -225,18 +230,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
       : sessions;
 
     const groups: Record<DateGroupKey, SessionSummary[]> = {
+      pinned: [],
       today: [],
       week: [],
       earlier: [],
     };
     for (const sess of filtered) {
-      groups[getDateGroup(sess.updated_at || sess.created_at)].push(sess);
+      if (sessionFilter === 'active' && sess.pinned) {
+        groups.pinned.push(sess);
+      } else {
+        groups[getDateGroup(sess.updated_at || sess.created_at)].push(sess);
+      }
     }
 
-    return (['today', 'week', 'earlier'] as DateGroupKey[])
+    return (['pinned', 'today', 'week', 'earlier'] as DateGroupKey[])
       .filter((key) => groups[key].length > 0)
       .map((key) => ({ key, label: DATE_GROUP_LABELS[key], items: groups[key] }));
-  }, [sessions, searchQuery]);
+  }, [sessions, searchQuery, sessionFilter, workspaceScoped, workspaceRootName]);
 
   const sidebarBody = (
     <aside className="flex h-full w-72 max-w-[82vw] shrink-0 flex-col border-r border-slate-200 bg-white lg:w-64 dark:border-slate-800/90 dark:bg-slate-900/95">
@@ -471,6 +481,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         />
                       ) : (
                         <div className="flex items-center gap-1.5">
+                          {sess.pinned && sessionFilter === 'active' && (
+                            <span title="已置顶" className="shrink-0 text-amber-500 dark:text-amber-400">
+                              <Pin className="h-3 w-3" />
+                            </span>
+                          )}
                           {isQQSession && (
                             <span title="QQ 机器人会话" className="shrink-0">
                               <QQPenguinIcon className="h-3.5 w-3.5" />
@@ -537,6 +552,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                       ) : (
                         <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:group-hover:opacity-100">
+                          {onPinSession && sessionFilter === 'active' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onPinSession(sess.id, !sess.pinned);
+                              }}
+                              title={sess.pinned ? '取消置顶' : '置顶会话'}
+                              className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-amber-600 dark:hover:bg-slate-700 dark:hover:text-amber-400"
+                            >
+                              {sess.pinned ? (
+                                <PinOff className="h-3 w-3" />
+                              ) : (
+                                <Pin className="h-3 w-3" />
+                              )}
+                            </button>
+                          )}
                           {onArchiveSession && (
                             <button
                               type="button"

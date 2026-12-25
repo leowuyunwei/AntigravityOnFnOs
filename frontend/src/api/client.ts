@@ -256,6 +256,7 @@ export const api = {
       model?: string;
       effort?: string;
       permission_mode?: string;
+      pinned?: boolean;
       archived?: boolean;
     }
   ) =>

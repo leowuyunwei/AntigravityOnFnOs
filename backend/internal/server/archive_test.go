@@ -99,3 +99,33 @@ func TestSessionArchiveFlowAndIsolation(t *testing.T) {
 		t.Fatalf("expected auto-unarchive after chat, active=%d count=%d", len(activeBob), cntBob)
 	}
 }
+
+func TestSessionPinningSortAndArchiveClearsPin(t *testing.T) {
+	_, ts, cookie := setupUserTestServer(t, true)
+	s1 := createSessionAsUser(t, ts.URL, cookie, "1001", "bob", "false", "Old")
+	time.Sleep(5 * time.Millisecond)
+	s2 := createSessionAsUser(t, ts.URL, cookie, "1001", "bob", "false", "New")
+	origUpdated := s1.UpdatedAt
+
+	// Pin older session s1 -> must sort before s2 while preserving UpdatedAt.
+	resp := doUserReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+s1.ID, cookie, "1001", "bob", "false", `{"pinned":true}`)
+	var pinned sessionDetailResponse
+	_ = json.NewDecoder(resp.Body).Decode(&pinned)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !pinned.Pinned || !pinned.UpdatedAt.Equal(origUpdated) {
+		t.Fatalf("unexpected pin response: code=%d sess=%+v", resp.StatusCode, pinned.Session)
+	}
+	list := listSessionsAsUser(t, ts.URL, cookie, "1001", "bob", "false")
+	if len(list) != 2 || list[0].ID != s1.ID || list[1].ID != s2.ID {
+		t.Fatalf("expected pinned s1 first, got %+v", list)
+	}
+
+	// Archiving s1 clears pinned flag.
+	resp = doUserReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+s1.ID, cookie, "1001", "bob", "false", `{"archived":true}`)
+	var archived sessionDetailResponse
+	_ = json.NewDecoder(resp.Body).Decode(&archived)
+	_ = resp.Body.Close()
+	if !archived.Archived || archived.Pinned {
+		t.Fatalf("expected archive to clear pinned, got %+v", archived.Session)
+	}
+}
