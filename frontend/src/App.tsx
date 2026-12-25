@@ -550,7 +550,7 @@ export default function App() {
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-50 text-slate-900 lg:flex-row dark:bg-slate-950 dark:text-slate-100">
       {/* Mobile / narrow-window top bar (< 1024px) */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 py-2.5 lg:hidden dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white/90 px-3 py-2.5 backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-slate-900/90">
         <button
           onClick={() => setMobileMenuOpen(true)}
           aria-label="打开菜单"
@@ -650,6 +650,7 @@ export default function App() {
             }}
             onSessionUpdated={handleSessionUpdated}
             onCreateSession={createSessionNow}
+            onRenameSession={handleRenameSession}
             onArchiveSession={handleArchiveSession}
             onPinSession={handlePinSession}
             onOpenInTerminal={handleOpenInTerminal}
@@ -724,7 +725,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-slate-700/80 bg-slate-900/95 px-4 py-2.5 text-xs text-white shadow-2xl backdrop-blur dark:border-slate-600 dark:bg-slate-800/95"
+          className="ui-fade-up fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-slate-700/80 bg-slate-900/95 px-4 py-2.5 text-xs text-white shadow-2xl backdrop-blur sm:bottom-6 dark:border-slate-600 dark:bg-slate-800/95"
         >
           <span>{toast.message}</span>
           {toast.actionLabel && toast.onAction && (

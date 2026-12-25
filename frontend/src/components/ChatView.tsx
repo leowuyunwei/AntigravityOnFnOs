@@ -288,6 +288,7 @@ interface ChatViewProps {
   onRefreshStatus: () => void;
   onSessionUpdated: (sess: ChatSession) => void;
   onCreateSession: (opts?: { workspaceFolder?: string }) => Promise<ChatSession | null>;
+  onRenameSession?: (id: string, title: string) => Promise<void>;
   onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
   onPinSession?: (id: string, pinned: boolean) => Promise<void>;
   onOpenInTerminal: (workspace: string, conversationId?: string) => void;
@@ -438,6 +439,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onRefreshStatus,
   onSessionUpdated,
   onCreateSession,
+  onRenameSession,
   onArchiveSession,
   onPinSession,
   onOpenInTerminal,
@@ -480,6 +482,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Scroll & lightbox UI state
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<{ url: string; name: string } | null>(null);
+
+  // Header inline session rename state
+  const [editingHeaderTitle, setEditingHeaderTitle] = useState(false);
+  const [headerTitleDraft, setHeaderTitleDraft] = useState('');
+  const headerInputRef = useRef<HTMLInputElement | null>(null);
+  const headerRenameCommittedRef = useRef(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const streamTokenRef = useRef(0);
@@ -778,6 +786,38 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [lightboxImg]);
 
+  useEffect(() => {
+    if (editingHeaderTitle && headerInputRef.current) {
+      headerInputRef.current.focus();
+      headerInputRef.current.select();
+    }
+  }, [editingHeaderTitle]);
+
+  const startHeaderRename = () => {
+    if (!session || !onRenameSession) return;
+    headerRenameCommittedRef.current = false;
+    setHeaderTitleDraft(session.title || '');
+    setEditingHeaderTitle(true);
+  };
+
+  const cancelHeaderRename = () => {
+    headerRenameCommittedRef.current = true;
+    setEditingHeaderTitle(false);
+    setHeaderTitleDraft('');
+  };
+
+  const commitHeaderRename = async () => {
+    if (headerRenameCommittedRef.current) return;
+    headerRenameCommittedRef.current = true;
+    setEditingHeaderTitle(false);
+    if (!session || !onRenameSession) return;
+    const trimmed = headerTitleDraft.trim();
+    const prev = (session.title || '').trim();
+    setHeaderTitleDraft('');
+    if (!trimmed || trimmed === prev) return;
+    await onRenameSession(session.id, trimmed);
+  };
+
   const handleMessagesScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -826,6 +866,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setUploadError(null);
     setOpenMenu(null);
     setLightboxImg(null);
+    setEditingHeaderTitle(false);
+    setHeaderTitleDraft('');
     setScopedPickerOpen(false);
     setPendingFolder(null);
     isNearBottomRef.current = true;
@@ -1484,13 +1526,56 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <header className="shrink-0 border-b border-slate-200/80 bg-white/90 px-3 py-2 backdrop-blur sm:px-4 dark:border-slate-800/80 dark:bg-slate-900/80">
         <div className="flex items-center justify-between gap-2">
           {/* Session title (desktop only; mobile already displays title in App top bar) */}
-          <div className="hidden min-w-0 items-center gap-2 lg:flex">
+          <div className="group hidden min-w-0 items-center gap-2 lg:flex">
             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
               <Sparkles className="h-3.5 w-3.5" />
             </span>
-            <span className="truncate text-xs font-medium text-slate-700 dark:text-slate-200">
-              {session?.title || '新对话'}
-            </span>
+            {editingHeaderTitle && session ? (
+              <input
+                ref={headerInputRef}
+                type="text"
+                value={headerTitleDraft}
+                onChange={(e) => setHeaderTitleDraft(e.target.value)}
+                onBlur={() => void commitHeaderRename()}
+                onKeyDown={(e) => {
+                  const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+                  if (e.key === 'Enter' && !isComposing) {
+                    e.preventDefault();
+                    void commitHeaderRename();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    cancelHeaderRename();
+                  }
+                }}
+                aria-label="重命名当前会话"
+                className="w-56 rounded-lg border border-indigo-400 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 focus:outline-none dark:border-indigo-500 dark:bg-slate-950 dark:text-white"
+              />
+            ) : (
+              <>
+                <span
+                  onDoubleClick={() => {
+                    if (session && onRenameSession) startHeaderRename();
+                  }}
+                  title={session && onRenameSession ? '双击重命名会话' : undefined}
+                  className={`truncate text-xs font-medium text-slate-700 dark:text-slate-200 ${
+                    session && onRenameSession ? 'cursor-text' : ''
+                  }`}
+                >
+                  {session?.title || '新对话'}
+                </span>
+                {session && onRenameSession && (
+                  <button
+                    type="button"
+                    onClick={startHeaderRename}
+                    title="重命名当前会话"
+                    aria-label="重命名当前会话"
+                    className="shrink-0 rounded-md p-1 text-slate-400 opacity-0 transition group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-700 focus:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                )}
+              </>
+            )}
           </div>
 
           {/* Right actions: connection status & open in terminal */}
@@ -1655,16 +1740,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="mx-auto max-w-4xl space-y-4 sm:space-y-5">
           {messages.length === 0 && !draftMsg ? (
             <div className="flex flex-col items-center justify-center py-10 text-center sm:py-16">
-              <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white p-2 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
-                <img
-                  src="./icon.png"
-                  alt="Antigravity"
-                  className="h-full w-full object-contain"
-                />
+              <div className="relative mb-4">
+                <div className="pointer-events-none absolute -inset-3 rounded-full bg-indigo-500/12 blur-xl dark:bg-indigo-500/18" />
+                <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-white p-2 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+                  <img
+                    src="./icon.png"
+                    alt="Antigravity"
+                    className="h-full w-full object-contain"
+                  />
+                </div>
               </div>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                 开始与 Antigravity 对话
               </h2>
+              <p className="mt-1.5 max-w-md text-xs text-slate-500 dark:text-slate-400">
+                {isScoped
+                  ? '选择或新建一个文件夹，告诉我你想做什么即可开始'
+                  : '直接提问、分析代码、处理 NAS 文件或输入 / 呼出快捷命令'}
+              </p>
 
               {isScoped && (
                 <div className="mt-5 w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs dark:border-slate-800 dark:bg-slate-900/80">
@@ -1766,39 +1859,78 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
 
-              <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {(isScoped
                   ? [
-                      '帮我看看这个文件夹里现在有哪些文件',
-                      '帮我把文件夹里的文档按主题整理一下',
-                      '帮我写一份详细的周末旅行计划',
-                      '把我的零散笔记总结成清晰的清单',
+                      {
+                        text: '帮我看看这个文件夹里现在有哪些文件',
+                        icon: <FolderOpen className="h-3.5 w-3.5" />,
+                        tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+                      },
+                      {
+                        text: '帮我把文件夹里的文档按主题整理一下',
+                        icon: <FileText className="h-3.5 w-3.5" />,
+                        tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
+                      },
+                      {
+                        text: '帮我写一份详细的周末旅行计划',
+                        icon: <Sparkles className="h-3.5 w-3.5" />,
+                        tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
+                      },
+                      {
+                        text: '把我的零散笔记总结成清晰的清单',
+                        icon: <Zap className="h-3.5 w-3.5" />,
+                        tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+                      },
                     ]
                   : [
-                      '总结当前工作区目录的结构和主要文件',
-                      '检查当前目录的 Git 状态与最近提交记录',
-                      '帮我写一个自动整理当前目录文件的脚本',
-                      '分析当前项目中的配置文件并给出优化建议',
+                      {
+                        text: '总结当前工作区目录的结构和主要文件',
+                        icon: <FolderOpen className="h-3.5 w-3.5" />,
+                        tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+                      },
+                      {
+                        text: '检查当前目录的 Git 状态与最近提交记录',
+                        icon: <Zap className="h-3.5 w-3.5" />,
+                        tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+                      },
+                      {
+                        text: '帮我写一个自动整理当前目录文件的脚本',
+                        icon: <Sparkles className="h-3.5 w-3.5" />,
+                        tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
+                      },
+                      {
+                        text: '分析当前项目中的配置文件并给出优化建议',
+                        icon: <FileText className="h-3.5 w-3.5" />,
+                        tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
+                      },
                     ]
                 ).map((sample) => (
                   <button
-                    key={sample}
-                    onClick={() => handleSend(sample)}
-                    className="rounded-xl border border-slate-200 bg-white p-3 text-left text-xs text-slate-700 shadow-xs transition hover:border-indigo-400 hover:text-indigo-700 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:border-indigo-500/40 dark:hover:bg-slate-900 dark:hover:text-white"
+                    key={sample.text}
+                    onClick={() => handleSend(sample.text)}
+                    className="group flex items-start gap-2.5 rounded-xl border border-slate-200 bg-white p-3 text-left text-xs leading-relaxed text-slate-700 shadow-xs transition duration-150 hover:-translate-y-0.5 hover:border-indigo-400 hover:text-indigo-700 hover:shadow-md dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:border-indigo-500/40 dark:hover:bg-slate-900 dark:hover:text-white"
                   >
-                    {sample}
+                    <span
+                      className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${sample.tone}`}
+                    >
+                      {sample.icon}
+                    </span>
+                    <span className="min-w-0 flex-1">{sample.text}</span>
                   </button>
                 ))}
               </div>
             </div>
           ) : (
-            displayedMessages.map((msg, msgIdx) => (
+            displayedMessages.map((msg, msgIdx) => {
+              const isStreamingMsg = msg.id.startsWith('stream-');
+              return (
               <div
                 key={msg.id}
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 {msg.role === 'user' ? (
-                  <div className="group relative max-w-[88%] space-y-2 rounded-2xl rounded-tr-sm bg-indigo-600 px-3.5 py-2.5 text-sm text-white shadow sm:max-w-[82%] sm:px-4">
+                  <div className="group relative max-w-[88%] space-y-2 rounded-2xl rounded-tr-sm bg-gradient-to-br from-indigo-600 to-indigo-500 px-3.5 py-2.5 text-sm text-white shadow-sm shadow-indigo-500/15 sm:max-w-[82%] sm:px-4">
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="flex flex-wrap gap-2">
                         {msg.attachments.map((att) =>
@@ -1876,11 +2008,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     )}
                   </div>
                 ) : (
-                  <div className="w-full max-w-full rounded-2xl border border-slate-200 bg-white p-3.5 text-sm text-slate-800 shadow-xs sm:max-w-[92%] sm:p-4 dark:border-slate-800/90 dark:bg-slate-900/80 dark:text-slate-100">
+                  <div className="flex w-full max-w-full items-start gap-2.5 sm:max-w-[92%]">
+                    <div className="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-slate-200/90 bg-white p-1 shadow-2xs sm:flex dark:border-slate-700/80 dark:bg-slate-900">
+                      <img
+                        src="./icon.png"
+                        alt="Antigravity"
+                        className="h-full w-full object-contain"
+                      />
+                    </div>
+                    <div
+                      className={`min-w-0 flex-1 rounded-2xl border bg-white p-3.5 text-sm text-slate-800 shadow-xs transition-colors sm:p-4 dark:bg-slate-900/80 dark:text-slate-100 ${
+                        isStreamingMsg
+                          ? 'border-indigo-200/90 dark:border-indigo-500/35'
+                          : 'border-slate-200 dark:border-slate-800/90'
+                      }`}
+                    >
                     {msg.thinking && (
                       <ThinkingBlock
                         thinking={msg.thinking}
-                        isStreaming={msg.id.startsWith('stream-')}
+                        isStreaming={isStreamingMsg}
                         hasContent={Boolean(msg.content)}
                       />
                     )}
@@ -1894,18 +2040,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     )}
 
                     {msg.content ? (
-                      <div className="chat-markdown min-w-0 overflow-x-auto">
-                        <ReactMarkdown
-                          remarkPlugins={[remarkGfm]}
-                          urlTransform={markdownUrlTransform}
-                          components={markdownComponents}
-                        >
-                          {msg.content}
-                        </ReactMarkdown>
-                      </div>
-                    ) : msg.id.startsWith('stream-') && !msg.error ? (
+                      <>
+                        <div className="chat-markdown min-w-0 overflow-x-auto">
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            urlTransform={markdownUrlTransform}
+                            components={markdownComponents}
+                          >
+                            {msg.content}
+                          </ReactMarkdown>
+                        </div>
+                        {isStreamingMsg && !msg.error && (
+                          <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-indigo-500/90 dark:text-indigo-400/90">
+                            <span className="inline-flex items-center gap-0.5">
+                              <span className="ui-dot-bounce h-1 w-1 rounded-full bg-current" />
+                              <span className="ui-dot-bounce ui-dot-delay-1 h-1 w-1 rounded-full bg-current" />
+                              <span className="ui-dot-bounce ui-dot-delay-2 h-1 w-1 rounded-full bg-current" />
+                            </span>
+                            <span>正在生成回复...</span>
+                          </div>
+                        )}
+                      </>
+                    ) : isStreamingMsg && !msg.error ? (
                       <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500 dark:text-indigo-400" />
+                        <span className="inline-flex items-center gap-1 text-indigo-500 dark:text-indigo-400">
+                          <span className="ui-dot-bounce h-1.5 w-1.5 rounded-full bg-current" />
+                          <span className="ui-dot-bounce ui-dot-delay-1 h-1.5 w-1.5 rounded-full bg-current" />
+                          <span className="ui-dot-bounce ui-dot-delay-2 h-1.5 w-1.5 rounded-full bg-current" />
+                        </span>
                         <span>Antigravity 正在思考与执行...</span>
                       </div>
                     ) : null}
@@ -1942,9 +2104,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     )}
 
-                    {(msg.usage || (!msg.id.startsWith('stream-') && (msg.content || msg.error))) && (
+                    {(msg.usage || (!isStreamingMsg && (msg.content || msg.error))) && (
                       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 pt-2 text-[11px] text-slate-400 dark:border-slate-800/80 dark:text-slate-500">
-                        {!msg.id.startsWith('stream-') && msg.created_at && (
+                        {!isStreamingMsg && msg.created_at && (
                           <span className="tabular-nums">{formatMsgTime(msg.created_at)}</span>
                         )}
                         {msg.usage && (
@@ -1956,7 +2118,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         )}
                         <div className="ml-auto flex items-center gap-1">
                           {!streaming &&
-                            !msg.id.startsWith('stream-') &&
+                            !isStreamingMsg &&
                             msgIdx === displayedMessages.length - 1 &&
                             (() => {
                               let lastUser: ChatMessage | undefined;
@@ -1987,7 +2149,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 </button>
                               );
                             })()}
-                          {!msg.id.startsWith('stream-') && msg.content && (
+                          {!isStreamingMsg && msg.content && (
                             <CopyButton
                               text={msg.content}
                               label="复制回答"
@@ -1999,10 +2161,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </div>
                       </div>
                     )}
+                    </div>
                   </div>
                 )}
               </div>
-            ))
+              );
+            })
           )}
 
           {/* Interactive ACP Permission Approval Cards */}
@@ -2088,7 +2252,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={() => scrollToBottom('smooth')}
             aria-label="回到底部"
-            className="absolute right-4 bottom-3 z-20 flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-md backdrop-blur transition hover:border-indigo-300 hover:text-indigo-600 sm:right-6 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:border-indigo-500/60 dark:hover:text-indigo-300"
+            className="ui-fade-up absolute right-4 bottom-3 z-20 flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-md backdrop-blur transition hover:border-indigo-300 hover:text-indigo-600 sm:right-6 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:border-indigo-500/60 dark:hover:text-indigo-300"
           >
             <ArrowDown className="h-3.5 w-3.5" />
             <span>回到底部</span>
@@ -2146,7 +2310,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             e.preventDefault();
             setDragOver(true);
           }}
-          onDragLeave={() => setDragOver(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDragOver(false);
+            }
+          }}
           onDrop={handleDrop}
         >
           {/* Floating Workspace & Extra Dirs Pill Row (above composer) */}
@@ -2241,11 +2409,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 : 'border-slate-200 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/10 dark:border-slate-700/80 dark:focus-within:border-indigo-500/70'
             }`}
           >
+            {dragOver && (
+              <div className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-50/92 text-indigo-700 backdrop-blur-[2px] dark:border-indigo-400/80 dark:bg-indigo-950/88 dark:text-indigo-200">
+                <Paperclip className="h-5 w-5" />
+                <span className="text-xs font-semibold">松开以上传文件（单文件 ≤ 20MB）</span>
+              </div>
+            )}
+
             {/* Floating Slash Command Picker */}
             {slashOpen && filteredCommands.length > 0 && (
               <div
                 ref={slashPopoverRef}
-                className="absolute right-0 bottom-full left-0 z-30 mb-2 max-h-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                className="ui-pop-in absolute right-0 bottom-full left-0 z-30 mb-2 max-h-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
               >
                 <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-slate-400">
                   <span>快捷 CLI 命令（方向键选择，Enter 填入）</span>
@@ -2289,7 +2464,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             {/* Unified [+] Menu Popover (File Upload / Slash Command) */}
             {openMenu === 'plus' && (
-              <div className="absolute bottom-full left-0 z-30 mb-2 w-56 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+              <div className="ui-pop-in absolute bottom-full left-0 z-30 mb-2 w-56 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
                 <button
                   type="button"
                   disabled={streaming}
@@ -2351,7 +2526,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             {/* Permission Mode Popover (full-width on mobile, right-aligned w-64 on sm+) */}
             {openMenu === 'perm' && (
-              <div className="absolute right-0 bottom-full left-0 z-30 mb-2 space-y-0.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl sm:left-auto sm:w-64 dark:border-slate-700 dark:bg-slate-900">
+              <div className="ui-pop-in absolute right-0 bottom-full left-0 z-30 mb-2 space-y-0.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl sm:left-auto sm:w-64 dark:border-slate-700 dark:bg-slate-900">
                 {visiblePermissionOptions.map((opt) => {
                   const active = permMode === opt.value;
                   return (
@@ -2569,8 +2744,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </button>
               </div>
 
-              {/* Right: [Permission selector] + [Circular Send / Stop] */}
+              {/* Right: [Char count] + [Permission selector] + [Circular Send / Stop] */}
               <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                {input.length >= 400 && (
+                  <span className="hidden rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-500 tabular-nums sm:inline-flex dark:bg-slate-800 dark:text-slate-400">
+                    {input.length.toLocaleString()} 字
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -2623,6 +2803,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             </div>
           </div>
+
+          <div className="hidden items-center justify-between px-1 pt-1.5 text-[10px] text-slate-400/90 sm:flex dark:text-slate-500">
+            <span>Enter 发送 · Shift+Enter 换行</span>
+            <span>Ctrl/⌘ + / 查看快捷键</span>
+          </div>
         </div>
       </div>
 
@@ -2673,7 +2858,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             src={lightboxImg.url}
             alt={lightboxImg.name}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[82vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+            className="ui-pop-in max-h-[82vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
           />
         </div>
       )}
