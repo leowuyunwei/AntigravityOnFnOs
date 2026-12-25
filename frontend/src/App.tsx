@@ -54,10 +54,13 @@ export default function App() {
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
+  const [sessionFilter, setSessionFilter] = useState<'active' | 'archived'>('active');
+  const [archivedCount, setArchivedCount] = useState(0);
 
   const [termLaunch, setTermLaunch] = useState<TerminalLaunchRequest | null>(null);
 
   const activeSessionIdRef = useRef<string | null>(null);
+  const sessionFilterRef = useRef<'active' | 'archived'>('active');
   const prevTabRef = useRef<ActiveTab>(activeTab);
   const prevStatusTabRef = useRef<ActiveTab>(activeTab);
   const selectSeqRef = useRef(0);
@@ -69,6 +72,10 @@ export default function App() {
   useEffect(() => {
     activeSessionIdRef.current = activeSession?.id ?? null;
   }, [activeSession?.id]);
+
+  useEffect(() => {
+    sessionFilterRef.current = sessionFilter;
+  }, [sessionFilter]);
 
   useEffect(() => {
     modelsCountRef.current = models.length;
@@ -152,6 +159,7 @@ export default function App() {
       setSettings(cfg);
       setAgyStatus(agySt);
       setSessions(sessList.sessions);
+      setArchivedCount(sessList.archived_count ?? 0);
       if (agySt.installed) {
         void refreshModels(false);
         if (agySt.authenticated) {
@@ -198,14 +206,28 @@ export default function App() {
       .catch(() => {});
   }, [auth?.authenticated, activeTab, refreshModels, refreshUsage]);
 
-  const refreshSessionsList = useCallback(async () => {
+  const refreshSessionsList = useCallback(async (filterOverride?: 'active' | 'archived') => {
+    const f = filterOverride ?? sessionFilterRef.current;
     try {
-      const { sessions: list } = await api.listSessions();
-      setSessions(list);
+      const res = await api.listSessions(f);
+      setSessions(res.sessions);
+      if (typeof res.archived_count === 'number') {
+        setArchivedCount(res.archived_count);
+      }
+      return res.sessions;
     } catch {
-      // ignore
+      return [];
     }
   }, []);
+
+  const handleChangeSessionFilter = useCallback(
+    (next: 'active' | 'archived') => {
+      setSessionFilter(next);
+      sessionFilterRef.current = next;
+      void refreshSessionsList(next);
+    },
+    [refreshSessionsList]
+  );
 
   // Re-sync the active session and running indicators only when returning to the Chat tab.
   useEffect(() => {
@@ -254,7 +276,9 @@ export default function App() {
         if (selectSeqRef.current === seq) {
           setActiveSession(created);
         }
-        await refreshSessionsList();
+        setSessionFilter('active');
+        sessionFilterRef.current = 'active';
+        await refreshSessionsList('active');
         setActiveTab('chat');
         setMobileMenuOpen(false);
         return created;
@@ -312,13 +336,41 @@ export default function App() {
     }
   };
 
+  const handleArchiveSession = useCallback(
+    async (id: string, archived: boolean) => {
+      const seq = ++selectSeqRef.current;
+      try {
+        const updated = await api.updateSession(id, { archived });
+        const list = await refreshSessionsList();
+        if (selectSeqRef.current !== seq) return;
+        const filter = sessionFilterRef.current;
+        if (activeSessionIdRef.current === id) {
+          if ((archived && filter === 'active') || (!archived && filter === 'archived')) {
+            if (list.length > 0) {
+              const next = await api.getSession(list[0].id);
+              if (selectSeqRef.current === seq) {
+                setActiveSession(next);
+              }
+            } else {
+              setActiveSession(null);
+            }
+          } else {
+            setActiveSession(updated);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    },
+    [refreshSessionsList]
+  );
+
   const handleDeleteSession = async (id: string) => {
     const seq = ++selectSeqRef.current;
     try {
       await api.deleteSession(id);
-      const { sessions: list } = await api.listSessions();
+      const list = await refreshSessionsList();
       if (selectSeqRef.current !== seq) return;
-      setSessions(list);
       if (activeSessionIdRef.current === id) {
         if (list.length > 0) {
           const next = await api.getSession(list[0].id);
@@ -461,6 +513,10 @@ export default function App() {
         onNewSession={handleNewSession}
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
+        sessionFilter={sessionFilter}
+        archivedCount={archivedCount}
+        onChangeSessionFilter={handleChangeSessionFilter}
+        onArchiveSession={handleArchiveSession}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         agyStatus={agyStatus}
@@ -500,6 +556,7 @@ export default function App() {
             }}
             onSessionUpdated={handleSessionUpdated}
             onCreateSession={createSessionNow}
+            onArchiveSession={handleArchiveSession}
             onOpenInTerminal={handleOpenInTerminal}
             onGoToSettings={() => isAdmin && setActiveTab('settings')}
             onGoToTerminal={handleOpenLoginTerminal}

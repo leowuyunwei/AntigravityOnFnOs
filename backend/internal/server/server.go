@@ -626,14 +626,32 @@ type sessionDetailResponse struct {
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	user := s.currentUser(r)
+	archivedParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("archived")))
+	archivedCount := 0
 	list := s.sessStore.ListFiltered(func(sess *session.Session) bool {
-		return canAccessSession(user, sess)
+		if !canAccessSession(user, sess) {
+			return false
+		}
+		if sess.Archived {
+			archivedCount++
+		}
+		switch archivedParam {
+		case "all":
+			return true
+		case "true", "1":
+			return sess.Archived
+		default:
+			return !sess.Archived
+		}
 	})
 	for i := range list {
 		list[i].Running = s.runMgr.IsRunning(list[i].ID)
 	}
 	list = s.decorateSummariesForUser(user, list)
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions":       list,
+		"archived_count": archivedCount,
+	})
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -736,6 +754,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		Model           *string   `json:"model"`
 		Effort          *string   `json:"effort"`
 		PermissionMode  *string   `json:"permission_mode"`
+		Archived        *bool     `json:"archived"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -770,7 +789,15 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sess, err := s.sessStore.Update(id, func(sess *session.Session) {
+	onlyArchiveMeta := body.Archived != nil &&
+		body.Title == nil &&
+		resolvedWS == nil &&
+		body.ExtraDirs == nil &&
+		body.Model == nil &&
+		body.Effort == nil &&
+		body.PermissionMode == nil
+
+	updateFn := func(sess *session.Session) {
 		if body.Title != nil && strings.TrimSpace(*body.Title) != "" {
 			sess.Title = strings.TrimSpace(*body.Title)
 		}
@@ -789,7 +816,26 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		if body.PermissionMode != nil {
 			sess.PermissionMode = strings.TrimSpace(*body.PermissionMode)
 		}
-	})
+		if body.Archived != nil {
+			if *body.Archived {
+				if !sess.Archived || sess.ArchivedAt == nil {
+					now := time.Now()
+					sess.ArchivedAt = &now
+				}
+				sess.Archived = true
+			} else {
+				sess.Archived = false
+				sess.ArchivedAt = nil
+			}
+		}
+	}
+
+	var sess *session.Session
+	if onlyArchiveMeta {
+		sess, err = s.sessStore.UpdatePreserveTimestamp(id, updateFn)
+	} else {
+		sess, err = s.sessStore.Update(id, updateFn)
+	}
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
@@ -797,6 +843,9 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if body.Archived != nil && *body.Archived {
+		s.agyMgr.CloseSession(id)
 	}
 	writeJSON(w, http.StatusOK, sessionDetailResponse{
 		Session:   s.decorateSessionForUser(user, sess),
@@ -893,8 +942,12 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		s.runMgr.Release(id, run)
 	}
 
-	// Update session settings if overridden on this turn, and auto-title on first message
+	// Update session settings if overridden on this turn, auto-unarchive, and auto-title on first message
 	sess, err = s.sessStore.Update(id, func(cur *session.Session) {
+		if cur.Archived {
+			cur.Archived = false
+			cur.ArchivedAt = nil
+		}
 		if body.Workspace != "" {
 			cur.Workspace = body.Workspace
 		}

@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import {
   ArrowDown,
   ArrowUp,
+  ArchiveRestore,
   Square,
   FolderOpen,
   FolderPlus,
@@ -266,6 +267,7 @@ interface ChatViewProps {
   onRefreshStatus: () => void;
   onSessionUpdated: (sess: ChatSession) => void;
   onCreateSession: (opts?: { workspaceFolder?: string }) => Promise<ChatSession | null>;
+  onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
   onOpenInTerminal: (workspace: string, conversationId?: string) => void;
   onGoToSettings: () => void;
   onGoToTerminal: () => void;
@@ -414,6 +416,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onRefreshStatus,
   onSessionUpdated,
   onCreateSession,
+  onArchiveSession,
   onOpenInTerminal,
   onGoToSettings,
   onGoToTerminal,
@@ -1510,6 +1513,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       </header>
+
+      {/* Archived session notice banner */}
+      {session?.archived && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/90 px-3 py-2 text-xs text-slate-600 sm:px-4 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300">
+          <div className="flex items-center gap-2">
+            <ArchiveRestore className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-400" />
+            <span>该会话已归档；发送新消息将自动恢复到活跃列表，也可以手动取消归档。</span>
+          </div>
+          {onArchiveSession && (
+            <button
+              type="button"
+              onClick={() => void onArchiveSession(session.id, false)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 transition hover:border-indigo-400 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-indigo-500/60"
+            >
+              取消归档
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Setup warning banner if agy missing or unauthenticated */}
       {agyStatus && (!agyStatus.installed || !agyStatus.authenticated) && (

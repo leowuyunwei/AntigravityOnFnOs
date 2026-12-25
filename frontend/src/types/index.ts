@@ -335,6 +335,8 @@ export interface SessionSummary {
   model?: string;
   effort?: string;
   permission_mode?: string;
+  archived?: boolean;
+  archived_at?: string;
   message_count: number;
   running?: boolean;
   created_at: string;
@@ -370,6 +372,8 @@ export interface ChatSession {
   model?: string;
   effort?: string;
   permission_mode?: string;
+  archived?: boolean;
+  archived_at?: string;
   messages: ChatMessage[];
   active_run?: ChatRunSnapshot | null;
   created_at: string;

@@ -60,31 +60,35 @@ type Session struct {
 	WorkspaceLabel string    `json:"workspace_label,omitempty"`
 	ExtraDirs      []string  `json:"extra_dirs,omitempty"`
 	Model          string    `json:"model,omitempty"`
-	Effort         string    `json:"effort,omitempty"`
-	PermissionMode string    `json:"permission_mode,omitempty"`
-	Messages       []Message `json:"messages"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Effort         string     `json:"effort,omitempty"`
+	PermissionMode string     `json:"permission_mode,omitempty"`
+	Archived       bool       `json:"archived,omitempty"`
+	ArchivedAt     *time.Time `json:"archived_at,omitempty"`
+	Messages       []Message  `json:"messages"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 // Summary is a lightweight projection for sidebar listing.
 type Summary struct {
-	ID             string    `json:"id"`
-	Title          string    `json:"title"`
-	Channel        string    `json:"channel,omitempty"`
-	OwnerID        string    `json:"owner_id,omitempty"`
-	OwnerUsername  string    `json:"owner_username,omitempty"`
-	ConversationID string    `json:"conversation_id,omitempty"`
-	Workspace      string    `json:"workspace"`
-	WorkspaceLabel string    `json:"workspace_label,omitempty"`
-	ExtraDirs      []string  `json:"extra_dirs,omitempty"`
-	Model          string    `json:"model,omitempty"`
-	Effort         string    `json:"effort,omitempty"`
-	PermissionMode string    `json:"permission_mode,omitempty"`
-	MessageCount   int       `json:"message_count"`
-	Running        bool      `json:"running,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string     `json:"id"`
+	Title          string     `json:"title"`
+	Channel        string     `json:"channel,omitempty"`
+	OwnerID        string     `json:"owner_id,omitempty"`
+	OwnerUsername  string     `json:"owner_username,omitempty"`
+	ConversationID string     `json:"conversation_id,omitempty"`
+	Workspace      string     `json:"workspace"`
+	WorkspaceLabel string     `json:"workspace_label,omitempty"`
+	ExtraDirs      []string   `json:"extra_dirs,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	Effort         string     `json:"effort,omitempty"`
+	PermissionMode string     `json:"permission_mode,omitempty"`
+	Archived       bool       `json:"archived,omitempty"`
+	ArchivedAt     *time.Time `json:"archived_at,omitempty"`
+	MessageCount   int        `json:"message_count"`
+	Running        bool       `json:"running,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type Store struct {
@@ -117,6 +121,11 @@ func (s *Store) ListFiltered(include func(*Session) bool) []Summary {
 		if include != nil && !include(sess) {
 			continue
 		}
+		var archivedAt *time.Time
+		if sess.ArchivedAt != nil {
+			t := *sess.ArchivedAt
+			archivedAt = &t
+		}
 		list = append(list, Summary{
 			ID:             sess.ID,
 			Title:          sess.Title,
@@ -129,6 +138,8 @@ func (s *Store) ListFiltered(include func(*Session) bool) []Summary {
 			Model:          sess.Model,
 			Effort:         sess.Effort,
 			PermissionMode: sess.PermissionMode,
+			Archived:       sess.Archived,
+			ArchivedAt:     archivedAt,
 			MessageCount:   len(sess.Messages),
 			CreatedAt:      sess.CreatedAt,
 			UpdatedAt:      sess.UpdatedAt,
@@ -185,6 +196,15 @@ func (s *Store) CreateWithOwner(ownerID, ownerUsername, title, workspace string,
 }
 
 func (s *Store) Update(id string, fn func(*Session)) (*Session, error) {
+	return s.updateInternal(id, true, fn)
+}
+
+// UpdatePreserveTimestamp modifies a session without changing UpdatedAt (used for archive/pin metadata).
+func (s *Store) UpdatePreserveTimestamp(id string, fn func(*Session)) (*Session, error) {
+	return s.updateInternal(id, false, fn)
+}
+
+func (s *Store) updateInternal(id string, touchUpdated bool, fn func(*Session)) (*Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -194,7 +214,9 @@ func (s *Store) Update(id string, fn func(*Session)) (*Session, error) {
 	}
 	prev := cloneSession(sess)
 	fn(sess)
-	sess.UpdatedAt = time.Now()
+	if touchUpdated {
+		sess.UpdatedAt = time.Now()
+	}
 	if err := s.saveLocked(); err != nil {
 		s.sessions[id] = prev
 		return nil, err

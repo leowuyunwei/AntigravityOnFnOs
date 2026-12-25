@@ -226,7 +226,12 @@ export const api = {
       body: JSON.stringify({ name }),
     }),
 
-  listSessions: () => request<{ sessions: SessionSummary[] }>('/api/sessions'),
+  listSessions: (filter: 'active' | 'archived' | 'all' = 'active') =>
+    request<{ sessions: SessionSummary[]; archived_count?: number }>(
+      filter === 'active'
+        ? '/api/sessions'
+        : `/api/sessions?archived=${filter === 'archived' ? 'true' : 'all'}`
+    ),
   createSession: (payload: {
     title?: string;
     workspace?: string;
@@ -251,6 +256,7 @@ export const api = {
       model?: string;
       effort?: string;
       permission_mode?: string;
+      archived?: boolean;
     }
   ) =>
     request<ChatSession>(`/api/sessions/${encodeURIComponent(id)}`, {

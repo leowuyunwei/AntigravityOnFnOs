@@ -18,6 +18,8 @@ import {
   Pencil,
   PanelLeftClose,
   PanelLeftOpen,
+  Archive,
+  ArchiveRestore,
 } from 'lucide-react';
 import type { ActiveTab, AgyStatus, AgyUsage, CurrentUser, SessionSummary, ThemeMode } from '../types';
 import { WeChatIcon, TelegramIcon } from './ChannelIcons';
@@ -32,6 +34,10 @@ interface SidebarProps {
   onNewSession: () => void;
   onRenameSession: (id: string, title: string) => Promise<void>;
   onDeleteSession: (id: string) => void;
+  sessionFilter?: 'active' | 'archived';
+  archivedCount?: number;
+  onChangeSessionFilter?: (filter: 'active' | 'archived') => void;
+  onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   agyStatus: AgyStatus | null;
@@ -108,6 +114,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNewSession,
   onRenameSession,
   onDeleteSession,
+  sessionFilter = 'active',
+  archivedCount = 0,
+  onChangeSessionFilter,
+  onArchiveSession,
   collapsed = false,
   onToggleCollapse,
   agyStatus,
@@ -339,6 +349,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
+      {onChangeSessionFilter && (
+        <div className="px-2.5 pb-1.5">
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5 text-[11px] font-medium dark:border-slate-800 dark:bg-slate-950/70">
+            <button
+              type="button"
+              onClick={() => onChangeSessionFilter('active')}
+              className={`rounded-lg py-1 transition ${
+                sessionFilter === 'active'
+                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              活跃
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeSessionFilter('archived')}
+              className={`flex items-center justify-center gap-1 rounded-lg py-1 transition ${
+                sessionFilter === 'archived'
+                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <span>归档</span>
+              {archivedCount > 0 && (
+                <span className="rounded-full bg-slate-200/90 px-1.5 text-[10px] tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-200">
+                  {archivedCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
       {sessions.length > 0 && (
         <div className="px-2.5 pb-1">
           <div className="relative flex items-center">
@@ -369,7 +413,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="flex-1 space-y-2.5 overflow-y-auto px-2.5 py-1.5">
         {sessions.length === 0 ? (
           <div className="px-2 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
-            暂无历史会话
+            {sessionFilter === 'archived' ? '暂无已归档会话' : '暂无历史会话'}
           </div>
         ) : groupedSessions.length === 0 ? (
           <div className="px-2 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
@@ -493,6 +537,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                       ) : (
                         <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:group-hover:opacity-100">
+                          {onArchiveSession && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onArchiveSession(sess.id, !sess.archived);
+                              }}
+                              title={sess.archived ? '取消归档' : '归档会话'}
+                              className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-indigo-600 dark:hover:bg-slate-700 dark:hover:text-indigo-300"
+                            >
+                              {sess.archived ? (
+                                <ArchiveRestore className="h-3 w-3" />
+                              ) : (
+                                <Archive className="h-3 w-3" />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
