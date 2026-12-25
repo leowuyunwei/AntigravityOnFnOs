@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Globe,
@@ -20,6 +20,8 @@ import {
   Plus,
   X,
   Gauge,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { api, streamAgyInstall } from '../api/client';
 import type {
@@ -46,6 +48,7 @@ import {
   getBucketShortLabel,
   getQuotaTone,
 } from '../utils/quota';
+import { copyToClipboard } from '../utils/fnosBridge';
 
 type SettingsTabId = 'cli' | 'remote' | 'channels' | 'proxy' | 'chat' | 'security';
 type RemoteChannelId = 'qqbot' | 'wechat' | 'telegram';
@@ -99,6 +102,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [nasUsers, setNasUsers] = useState<NASUser[]>([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [newUserKey, setNewUserKey] = useState('');
+  const [diagCopied, setDiagCopied] = useState(false);
+  const diagTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (diagTimerRef.current !== null) {
+        window.clearTimeout(diagTimerRef.current);
+      }
+    };
+  }, []);
 
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
@@ -453,6 +466,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setNewUserKey('');
   };
 
+  const isDirty = useMemo(() => {
+    if (!settings) return false;
+    const base = {
+      http_proxy: settings.http_proxy || '',
+      https_proxy: settings.https_proxy || '',
+      no_proxy: settings.no_proxy || 'localhost,127.0.0.1,::1',
+      default_model: settings.default_model || '',
+      default_effort: settings.default_effort || '',
+      default_permission_mode: settings.default_permission_mode || 'default',
+      allow_dangerous_skip: !!settings.allow_dangerous_skip,
+      default_workspace: settings.default_workspace || '',
+      agy_binary_path: settings.agy_binary_path || '',
+      persistent_idle_minutes: settings.persistent_idle_minutes ?? 10,
+    };
+    if (
+      form.http_proxy !== base.http_proxy ||
+      form.https_proxy !== base.https_proxy ||
+      form.no_proxy !== base.no_proxy ||
+      form.default_model !== base.default_model ||
+      form.default_effort !== base.default_effort ||
+      form.default_permission_mode !== base.default_permission_mode ||
+      form.allow_dangerous_skip !== base.allow_dangerous_skip ||
+      form.default_workspace !== base.default_workspace ||
+      form.agy_binary_path !== base.agy_binary_path ||
+      form.persistent_idle_minutes !== base.persistent_idle_minutes
+    ) {
+      return true;
+    }
+    const prevMap = settings.user_workspaces || {};
+    const curMap = form.user_workspaces || {};
+    const prevKeys = Object.keys(prevMap).filter((k) => Boolean(prevMap[k]));
+    const curKeys = Object.keys(curMap).filter((k) => Boolean(curMap[k]));
+    if (prevKeys.length !== curKeys.length) return true;
+    for (const k of curKeys) {
+      if ((prevMap[k] || '') !== (curMap[k] || '')) return true;
+    }
+    return false;
+  }, [form, settings]);
+
+  const handleCopyDiagnostics = async () => {
+    const lines = [
+      '=== Antigravity for fnOS 诊断信息 ===',
+      'App Version: 0.1.37',
+      `CLI Installed: ${agyStatus?.installed ? 'yes' : 'no'}`,
+      `CLI Version: ${agyStatus?.version || 'unknown'}`,
+      `CLI Latest: ${agyStatus?.latest_version || 'unknown'}`,
+      `CLI Authenticated: ${agyStatus?.authenticated ? 'yes' : 'no'}`,
+      `Proxy Active: ${agyStatus?.proxy_active ? 'yes' : 'no'}`,
+      `Warm Sessions: ${agyStatus?.warm_sessions?.length ?? 0}`,
+      `Remote Control: ${rcStatus?.state || 'unknown'} (enabled=${Boolean(settings?.remote_control_enabled)})`,
+      `QQ Bot: ${qqStatus?.connection_state || 'unknown'} (configured=${Boolean(qqStatus?.config?.configured)})`,
+      `WeChat: ${wechatStatus?.connection_state || 'unknown'} (configured=${Boolean(wechatStatus?.config?.configured)})`,
+      `Telegram: ${tgStatus?.connection_state || 'unknown'} (configured=${Boolean(tgStatus?.config?.configured)})`,
+      `Auth Disabled: ${Boolean(settings?.auth_disabled)}`,
+      `Time: ${new Date().toISOString()}`,
+    ];
+    const ok = await copyToClipboard(lines.join('\n'));
+    if (!ok) return;
+    setDiagCopied(true);
+    if (diagTimerRef.current !== null) {
+      window.clearTimeout(diagTimerRef.current);
+    }
+    diagTimerRef.current = window.setTimeout(() => {
+      setDiagCopied(false);
+      diagTimerRef.current = null;
+    }, 2000);
+  };
+
   const formatChannelBadge = (st: {
     connected?: boolean;
     connection_state?: string;
@@ -484,24 +565,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h1 className="text-sm font-semibold text-slate-900 dark:text-white">设置中心</h1>
-            {saveMsg && (
+            {saveMsg ? (
               <p className="truncate text-[11px] text-emerald-600 dark:text-emerald-400">
                 {saveMsg}
               </p>
-            )}
+            ) : isDirty ? (
+              <p className="flex items-center gap-1 truncate text-[11px] text-amber-600 dark:text-amber-400">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                <span>有未保存更改</span>
+              </p>
+            ) : null}
           </div>
           <button
             type="button"
             onClick={handleSave}
             disabled={saving}
-            className="flex shrink-0 items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-50 ${
+              isDirty
+                ? 'bg-amber-600 hover:bg-amber-500'
+                : 'bg-indigo-600 hover:bg-indigo-500'
+            }`}
           >
             {saving ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Save className="h-3.5 w-3.5" />
             )}
-            <span>保存设置</span>
+            <span>{isDirty ? '保存更改' : '保存设置'}</span>
           </button>
         </div>
 
@@ -567,23 +657,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </nav>
 
         <div className="mt-3 space-y-2 border-t border-slate-200/80 pt-3 dark:border-slate-800/80">
-          {saveMsg && (
+          {saveMsg ? (
             <div className="px-1 text-center text-[11px] text-emerald-600 dark:text-emerald-400">
               {saveMsg}
             </div>
-          )}
+          ) : isDirty ? (
+            <div className="flex items-center justify-center gap-1.5 px-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              <span>有未保存更改</span>
+            </div>
+          ) : null}
           <button
             type="button"
             onClick={handleSave}
             disabled={saving}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-500 disabled:opacity-50"
+            className={`flex w-full items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-white shadow-xs transition disabled:opacity-50 ${
+              isDirty
+                ? 'bg-amber-600 hover:bg-amber-500'
+                : 'bg-indigo-600 hover:bg-indigo-500'
+            }`}
           >
             {saving ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Save className="h-3.5 w-3.5" />
             )}
-            <span>保存全部设置</span>
+            <span>{isDirty ? '保存未保存更改' : '保存全部设置'}</span>
           </button>
         </div>
       </aside>
@@ -607,14 +706,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="button"
                   onClick={handleSave}
                   disabled={saving}
-                  className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-indigo-400 hover:text-indigo-600 disabled:opacity-50 md:flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-indigo-500/60"
+                  className={`hidden items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium shadow-2xs transition disabled:opacity-50 md:flex ${
+                    isDirty
+                      ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-400 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-indigo-500/60'
+                  }`}
                 >
                   {saving ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Save className="h-3.5 w-3.5" />
                   )}
-                  <span>保存本页设置</span>
+                  <span>{isDirty ? '保存更改' : '保存本页设置'}</span>
                 </button>
               )}
             </div>
@@ -630,15 +733,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     Antigravity CLI (`agy`) 状态与版本
                   </h3>
                 </div>
-                <button
-                  type="button"
-                  disabled={checkingVersion}
-                  onClick={handleRefreshStatus}
-                  className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-transparent dark:text-slate-300 dark:hover:bg-slate-800"
-                >
-                  <RefreshCw className={`h-3 w-3 ${checkingVersion ? 'animate-spin' : ''}`} />
-                  <span>{checkingVersion ? '检测中...' : '刷新检测'}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyDiagnostics()}
+                    title="复制脱敏诊断摘要（不含任何密钥或密码）"
+                    className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-transparent dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    {diagCopied ? (
+                      <Check className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{diagCopied ? '已复制诊断' : '复制诊断信息'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={checkingVersion}
+                    onClick={handleRefreshStatus}
+                    className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-transparent dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${checkingVersion ? 'animate-spin' : ''}`} />
+                    <span>{checkingVersion ? '检测中...' : '刷新检测'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs sm:grid-cols-2 dark:border-slate-800 dark:bg-slate-950/70">

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Menu, Plus, Sun, Moon } from 'lucide-react';
+import { Menu, Plus, Sun, Moon, X } from 'lucide-react';
 import { api } from './api/client';
 import { AuthGate } from './components/AuthGate';
 import { Sidebar } from './components/Sidebar';
@@ -7,6 +7,7 @@ import { ChatView } from './components/ChatView';
 import { TerminalView } from './components/TerminalView';
 import { SettingsView } from './components/SettingsView';
 import { ScopedWorkspaceModal } from './components/ScopedWorkspaceModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import type {
   ActiveTab,
   AgyStatus,
@@ -51,6 +52,39 @@ export default function App() {
   const [usage, setUsage] = useState<AgyUsage | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [scopedCreateOpen, setScopedCreateOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [toast, setToast] = useState<{
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback(
+    (message: string, action?: { label: string; onClick: () => void }) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({
+        message,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 4500);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
@@ -318,6 +352,9 @@ export default function App() {
           sidebarSearchRef.current?.focus();
           sidebarSearchRef.current?.select();
         });
+      } else if (!e.shiftKey && e.key === '/') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -344,11 +381,12 @@ export default function App() {
           setActiveSession(updated);
         }
         await refreshSessionsList();
+        showToast(pinned ? '已置顶会话' : '已取消置顶');
       } catch {
         // ignore
       }
     },
-    [refreshSessionsList]
+    [refreshSessionsList, showToast]
   );
 
   const handleArchiveSession = useCallback(
@@ -373,17 +411,25 @@ export default function App() {
             setActiveSession(updated);
           }
         }
+        if (archived) {
+          showToast('已归档会话', {
+            label: '撤销',
+            onClick: () => void handleArchiveSession(id, false),
+          });
+        } else {
+          showToast('已恢复到活跃会话');
+        }
       } catch {
         // ignore
       }
     },
-    [refreshSessionsList]
+    [refreshSessionsList, showToast]
   );
 
   const handleClearArchived = useCallback(async () => {
     const seq = ++selectSeqRef.current;
     try {
-      await api.clearArchivedSessions();
+      const res = await api.clearArchivedSessions();
       if (selectSeqRef.current !== seq) return;
       setArchivedCount(0);
       if (sessionFilterRef.current === 'archived') {
@@ -392,10 +438,11 @@ export default function App() {
       } else {
         await refreshSessionsList();
       }
+      showToast(`已清空 ${res.deleted} 条归档会话`);
     } catch {
       // ignore
     }
-  }, [refreshSessionsList]);
+  }, [refreshSessionsList, showToast]);
 
   const handleQuickSearch = useCallback(() => {
     setSidebarCollapsed(false);
@@ -563,6 +610,7 @@ export default function App() {
         onPinSession={handlePinSession}
         onClearArchived={handleClearArchived}
         onQuickSearch={handleQuickSearch}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         agyStatus={agyStatus}
@@ -665,6 +713,53 @@ export default function App() {
           }
         }}
       />
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        workspaceScoped={Boolean(settings?.workspace_scoped)}
+        onClose={() => setShortcutsOpen(false)}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-slate-700/80 bg-slate-900/95 px-4 py-2.5 text-xs text-white shadow-2xl backdrop-blur dark:border-slate-600 dark:bg-slate-800/95"
+        >
+          <span>{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onAction;
+                if (toastTimerRef.current !== null) {
+                  window.clearTimeout(toastTimerRef.current);
+                  toastTimerRef.current = null;
+                }
+                setToast(null);
+                fn?.();
+              }}
+              className="rounded-lg bg-indigo-500 px-2.5 py-1 font-medium text-white transition hover:bg-indigo-400"
+            >
+              {toast.actionLabel}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (toastTimerRef.current !== null) {
+                window.clearTimeout(toastTimerRef.current);
+                toastTimerRef.current = null;
+              }
+              setToast(null);
+            }}
+            aria-label="关闭提示"
+            className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

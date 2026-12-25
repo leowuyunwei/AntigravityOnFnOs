@@ -22,6 +22,7 @@ import {
   ArchiveRestore,
   Pin,
   PinOff,
+  Keyboard,
 } from 'lucide-react';
 import type { ActiveTab, AgyStatus, AgyUsage, CurrentUser, SessionSummary, ThemeMode } from '../types';
 import { WeChatIcon, TelegramIcon } from './ChannelIcons';
@@ -43,6 +44,7 @@ interface SidebarProps {
   onPinSession?: (id: string, pinned: boolean) => Promise<void>;
   onClearArchived?: () => Promise<void>;
   onQuickSearch?: () => void;
+  onOpenShortcuts?: () => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   agyStatus: AgyStatus | null;
@@ -127,6 +129,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onPinSession,
   onClearArchived,
   onQuickSearch,
+  onOpenShortcuts,
   collapsed = false,
   onToggleCollapse,
   agyStatus,
@@ -737,7 +740,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        <div className={`grid gap-1.5 ${authDisabled ? 'grid-cols-1' : 'grid-cols-2'}`}>
+        <div
+          className={`grid gap-1.5 ${
+            authDisabled && !onOpenShortcuts
+              ? 'grid-cols-1'
+              : !authDisabled && onOpenShortcuts
+                ? 'grid-cols-[1fr_auto_1fr]'
+                : 'grid-cols-2'
+          }`}
+        >
           <button
             onClick={onToggleTheme}
             className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2 text-xs text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 md:py-1.5 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
@@ -745,15 +756,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {theme === 'light' ? (
               <>
                 <Moon className="h-3.5 w-3.5" />
-                <span>深色模式</span>
+                <span>深色</span>
               </>
             ) : (
               <>
                 <Sun className="h-3.5 w-3.5 text-amber-400" />
-                <span>浅色模式</span>
+                <span>浅色</span>
               </>
             )}
           </button>
+
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              title="快捷键与使用技巧 (Ctrl/Cmd+/)"
+              aria-label="快捷键与使用技巧"
+              className="flex items-center justify-center rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 md:py-1.5 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+          )}
 
           {!authDisabled && (
             <button
@@ -886,6 +909,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }`}
           />
         </button>
+
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            title="快捷键说明 (Ctrl/Cmd+/)"
+            aria-label="快捷键说明"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            <Keyboard className="h-4 w-4" />
+          </button>
+        )}
 
         <button
           type="button"
