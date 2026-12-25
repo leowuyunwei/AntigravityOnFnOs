@@ -87,18 +87,18 @@ func (b *bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	b.mgr.recordUserContext(msg.FromUserID, msg.ContextToken)
 	ctxToken := msg.ContextToken
-	if ctxToken == "" {
-		ctxToken = b.mgr.getUserContextToken(msg.FromUserID)
-	}
-
 	if allowed, reason := b.checkAccess(cfg, msg.FromUserID); !allowed {
 		b.mgr.appendLog("[wechat] 拦截未授权用户: %s", msg.FromUserID)
 		if reason != "" {
 			b.sendReply(ctx, cfg, msg.FromUserID, ctxToken, reason)
 		}
 		return
+	}
+
+	b.mgr.recordUserContext(msg.FromUserID, msg.ContextToken)
+	if ctxToken == "" {
+		ctxToken = b.mgr.getUserContextToken(msg.FromUserID)
 	}
 
 	text := strings.TrimSpace(msg.Text)
@@ -377,6 +377,13 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey,
 			b.sendReply(ctx, cfg, userID, ctxToken, "当前没有运行中的任务。")
 		}
 	case "/new":
+		b.mu.Lock()
+		_, busy := b.turns[convKey]
+		b.mu.Unlock()
+		if busy {
+			b.sendReply(ctx, cfg, userID, ctxToken, "当前会话正在执行任务，请先发送 /stop 停止后再开启新会话。")
+			return
+		}
 		b.mgr.setConversationSession(convKey, "")
 		b.sendReply(ctx, cfg, userID, ctxToken, "已重置会话，下一条消息将开启新对话。")
 	case "/status":
@@ -413,8 +420,16 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey,
 			b.sendReply(ctx, cfg, userID, ctxToken, "用法：/mode default | accept-edits | plan | bypass")
 			return
 		}
-		if arg == "bypass" && !b.mgr.cfgStore.Get().AllowDangerousSkip {
-			b.sendReply(ctx, cfg, userID, ctxToken, "当前未开启「允许跳过权限确认」，请在飞牛 NAS 设置中心开启。")
+		mode := strings.ToLower(strings.TrimSpace(arg))
+		switch mode {
+		case "default", "accept-edits", "plan":
+		case "bypass":
+			if !b.mgr.cfgStore.Get().AllowDangerousSkip {
+				b.sendReply(ctx, cfg, userID, ctxToken, "当前未开启「允许跳过权限确认」，请在飞牛 NAS 设置中心开启。")
+				return
+			}
+		default:
+			b.sendReply(ctx, cfg, userID, ctxToken, "无效的权限模式，可选：default | accept-edits | plan | bypass")
 			return
 		}
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)
@@ -422,20 +437,27 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey,
 			b.sendReply(ctx, cfg, userID, ctxToken, "更新失败："+err.Error())
 			return
 		}
-		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.PermissionMode = arg })
-		b.sendReply(ctx, cfg, userID, ctxToken, "权限模式已切换为："+arg)
+		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.PermissionMode = mode })
+		b.sendReply(ctx, cfg, userID, ctxToken, "权限模式已切换为："+mode)
 	case "/workspace":
 		if arg == "" {
 			b.sendReply(ctx, cfg, userID, ctxToken, "用法：/workspace /vol1/your-dir")
 			return
 		}
+		target := filepath.Clean(arg)
+		st, statErr := os.Stat(target)
+		if statErr != nil || !st.IsDir() {
+			b.sendReply(ctx, cfg, userID, ctxToken, "目录不存在或无权限访问："+target)
+			return
+		}
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)
 		if err != nil {
 			b.sendReply(ctx, cfg, userID, ctxToken, "更新失败："+err.Error())
 			return
 		}
-		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.Workspace = arg })
-		b.sendReply(ctx, cfg, userID, ctxToken, "工作区已切换为："+arg)
+		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.Workspace = target })
+		b.mgr.agyMgr.CloseSession(sess.ID)
+		b.sendReply(ctx, cfg, userID, ctxToken, "工作区已切换为："+target)
 	default:
 		b.sendReply(ctx, cfg, userID, ctxToken, "未知命令："+cmd+"，发送 /help 查看可用命令。")
 	}
@@ -494,10 +516,7 @@ func (b *bridge) downloadAttachments(ctx context.Context, sessionID string, item
 			continue
 		}
 		id := "wxatt-" + randomHex(6)
-		safeName := safeFileSegRe.ReplaceAllString(item.Filename, "_")
-		if safeName == "" {
-			safeName = "file"
-		}
+		safeName := sanitizeAttachmentName(item.Filename, 58)
 		fullPath := filepath.Join(dir, id+"_"+safeName)
 		if err := os.WriteFile(fullPath, data, 0o640); err != nil {
 			continue
@@ -517,6 +536,28 @@ func (b *bridge) downloadAttachments(ctx context.Context, sessionID string, item
 		})
 	}
 	return out
+}
+
+func sanitizeAttachmentName(s string, maxLen int) string {
+	s = strings.TrimSpace(filepath.Base(s))
+	s = safeFileSegRe.ReplaceAllString(s, "_")
+	s = strings.Trim(s, "._")
+	if s == "" {
+		return "file"
+	}
+	if maxLen > 0 && len(s) > maxLen {
+		ext := filepath.Ext(s)
+		if len(ext) > 0 && len(ext) <= 16 && len(ext) < maxLen {
+			s = s[:maxLen-len(ext)] + ext
+		} else {
+			s = s[:maxLen]
+		}
+		s = strings.Trim(s, "._")
+		if s == "" {
+			return "file"
+		}
+	}
+	return s
 }
 
 func nonEmpty(a, b string) string {

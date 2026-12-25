@@ -299,30 +299,46 @@ async function readSSEStream(
   const decoder = new TextDecoder();
   let buffer = '';
 
+  const dispatchBlock = (block: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of block.split('\n')) {
+      const line = rawLine.trimEnd();
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length > 0) {
+      onEvent(eventName, dataLines.join('\n'));
+    }
+  };
+
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+    if (done) {
+      buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
+      break;
+    }
+    buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
 
     let sepIdx: number;
     while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
       const block = buffer.slice(0, sepIdx);
       buffer = buffer.slice(sepIdx + 2);
-
-      let eventName = 'message';
-      const dataLines: string[] = [];
-      for (const rawLine of block.split('\n')) {
-        const line = rawLine.trimEnd();
-        if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).trimStart());
-        }
-      }
-      if (dataLines.length > 0) {
-        onEvent(eventName, dataLines.join('\n'));
-      }
+      dispatchBlock(block);
     }
+  }
+
+  let sepIdx: number;
+  while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
+    const block = buffer.slice(0, sepIdx);
+    buffer = buffer.slice(sepIdx + 2);
+    dispatchBlock(block);
+  }
+  if (buffer.trim()) {
+    dispatchBlock(buffer);
   }
 }
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, Plus, Sun, Moon } from 'lucide-react';
 import { api } from './api/client';
 import { AuthGate } from './components/AuthGate';
@@ -42,6 +42,22 @@ export default function App() {
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
 
   const [termLaunch, setTermLaunch] = useState<TerminalLaunchRequest | null>(null);
+
+  const activeSessionIdRef = useRef<string | null>(null);
+  const prevTabRef = useRef<ActiveTab>(activeTab);
+  const selectSeqRef = useRef(0);
+
+  useEffect(() => {
+    activeSessionIdRef.current = activeSession?.id ?? null;
+  }, [activeSession?.id]);
+
+  const isAdmin = !auth?.user?.from_gateway || auth.user.is_admin;
+
+  useEffect(() => {
+    if (auth?.authenticated && !isAdmin && activeTab !== 'chat') {
+      setActiveTab('chat');
+    }
+  }, [auth?.authenticated, isAdmin, activeTab]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -133,31 +149,40 @@ export default function App() {
     }
   }, []);
 
-  // Re-sync the active session and running indicators when returning to the Chat tab.
+  // Re-sync the active session and running indicators only when returning to the Chat tab.
   useEffect(() => {
-    if (!auth?.authenticated || activeTab !== 'chat') return;
+    const prevTab = prevTabRef.current;
+    prevTabRef.current = activeTab;
+    if (!auth?.authenticated || activeTab !== 'chat' || prevTab === 'chat') return;
     void refreshSessionsList();
-    if (activeSession?.id) {
-      const sid = activeSession.id;
+    const sid = activeSessionIdRef.current;
+    if (sid) {
+      const seq = ++selectSeqRef.current;
       api
         .getSession(sid)
         .then((fresh) => {
-          setActiveSession((cur) => (cur?.id === sid ? fresh : cur));
+          if (selectSeqRef.current === seq) {
+            setActiveSession((cur) => (cur?.id === sid ? fresh : cur));
+          }
         })
         .catch(() => {});
     }
-  }, [auth?.authenticated, activeTab, activeSession?.id, refreshSessionsList]);
+  }, [auth?.authenticated, activeTab, refreshSessionsList]);
 
   const handleSelectSession = async (id: string) => {
+    const seq = ++selectSeqRef.current;
     try {
       const sess = await api.getSession(id);
-      setActiveSession(sess);
+      if (selectSeqRef.current === seq) {
+        setActiveSession(sess);
+      }
     } catch {
       // ignore
     }
   };
 
   const handleNewSession = async (): Promise<ChatSession | null> => {
+    const seq = ++selectSeqRef.current;
     try {
       const created = await api.createSession({
         workspace: settings?.default_workspace,
@@ -165,7 +190,9 @@ export default function App() {
         effort: settings?.default_effort,
         permission_mode: settings?.default_permission_mode,
       });
-      setActiveSession(created);
+      if (selectSeqRef.current === seq) {
+        setActiveSession(created);
+      }
       await refreshSessionsList();
       setActiveTab('chat');
       setMobileMenuOpen(false);
@@ -176,14 +203,18 @@ export default function App() {
   };
 
   const handleDeleteSession = async (id: string) => {
+    const seq = ++selectSeqRef.current;
     try {
       await api.deleteSession(id);
       const { sessions: list } = await api.listSessions();
+      if (selectSeqRef.current !== seq) return;
       setSessions(list);
-      if (activeSession?.id === id) {
+      if (activeSessionIdRef.current === id) {
         if (list.length > 0) {
           const next = await api.getSession(list[0].id);
-          setActiveSession(next);
+          if (selectSeqRef.current === seq) {
+            setActiveSession(next);
+          }
         } else {
           setActiveSession(null);
         }
@@ -325,6 +356,7 @@ export default function App() {
         onLogout={handleLogout}
         authDisabled={Boolean(settings?.auth_disabled ?? auth.auth_disabled)}
         currentUser={auth.user ?? null}
+        isAdmin={isAdmin}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -336,6 +368,7 @@ export default function App() {
             settings={settings}
             agyStatus={agyStatus}
             models={models}
+            isAdmin={isAdmin}
             onRefreshModels={refreshModels}
             onRefreshStatus={async () => {
               try {
@@ -348,12 +381,12 @@ export default function App() {
             onSessionUpdated={handleSessionUpdated}
             onCreateSession={handleNewSession}
             onOpenInTerminal={handleOpenInTerminal}
-            onGoToSettings={() => setActiveTab('settings')}
+            onGoToSettings={() => isAdmin && setActiveTab('settings')}
             onGoToTerminal={handleOpenLoginTerminal}
           />
         )}
 
-        {activeTab === 'terminal' && (
+        {isAdmin && activeTab === 'terminal' && (
           <TerminalView
             settings={settings}
             theme={theme}
@@ -370,7 +403,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'settings' && (
+        {isAdmin && activeTab === 'settings' && (
           <SettingsView
             settings={settings}
             agyStatus={agyStatus}

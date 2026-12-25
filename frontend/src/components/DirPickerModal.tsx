@@ -32,6 +32,7 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
       setData(resp);
       setManualPath(resp.path);
     } catch (err) {
+      setData(null);
       setError(err instanceof Error ? err.message : '无法读取该目录');
     } finally {
       setLoading(false);
@@ -165,7 +166,7 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
             </button>
             <button
               onClick={() => {
-                const chosen = data?.path || manualPath;
+                const chosen = manualPath.trim() || data?.path || '';
                 if (chosen) onSelect(chosen);
               }}
               className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"

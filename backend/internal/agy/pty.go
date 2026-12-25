@@ -2,6 +2,7 @@ package agy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -109,14 +110,17 @@ fi
 			_ = ptmx.Close()
 			if cmd.Process != nil {
 				// Kill the PTY session process group so child processes don't linger
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP)
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-				go func(pid int) {
-					time.Sleep(500 * time.Millisecond)
+				pid := cmd.Process.Pid
+				_ = syscall.Kill(-pid, syscall.SIGHUP)
+				_ = syscall.Kill(-pid, syscall.SIGTERM)
+				killTimer := time.AfterFunc(500*time.Millisecond, func() {
 					_ = syscall.Kill(-pid, syscall.SIGKILL)
-				}(cmd.Process.Pid)
+				})
+				_ = cmd.Wait()
+				killTimer.Stop()
+			} else {
+				_ = cmd.Wait()
 			}
-			_ = cmd.Wait()
 		})
 	}
 	defer cleanup()
@@ -160,7 +164,7 @@ fi
 				}
 			}
 			if readErr != nil {
-				if readErr != io.EOF {
+				if readErr != io.EOF && !errors.Is(readErr, syscall.EIO) {
 					_ = writeWS(websocket.TextMessage, []byte(fmt.Sprintf("\r\n\x1b[31m[终端已退出: %v]\x1b[0m\r\n", readErr)))
 				}
 				return

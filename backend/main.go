@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -120,12 +121,17 @@ func main() {
 	<-stop
 
 	log.Println("Shutting down Antigravity for fnOS...")
-	qqMgr.Close()
-	wechatMgr.Close()
-	tgMgr.Close()
-	srv.Close()
+	var wg sync.WaitGroup
+	for _, fn := range []func(){qqMgr.Close, wechatMgr.Close, tgMgr.Close, srv.Close} {
+		wg.Add(1)
+		go func(closeFn func()) {
+			defer wg.Done()
+			closeFn()
+		}(fn)
+	}
+	wg.Wait()
 	agyMgr.CloseAll()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(ctx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)

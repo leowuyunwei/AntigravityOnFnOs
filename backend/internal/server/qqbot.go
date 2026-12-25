@@ -8,15 +8,15 @@ import (
 )
 
 func (s *Server) registerQQBotRoutes() {
-	s.mux.HandleFunc("GET /api/qqbot/status", s.requireAuth(s.handleQQBotStatus))
-	s.mux.HandleFunc("PUT /api/qqbot/config", s.requireAuth(s.handleQQBotUpdateConfig))
-	s.mux.HandleFunc("POST /api/qqbot/bind", s.requireAuth(s.handleQQBotBind))
-	s.mux.HandleFunc("POST /api/qqbot/unbind", s.requireAuth(s.handleQQBotUnbind))
-	s.mux.HandleFunc("POST /api/qqbot/restart", s.requireAuth(s.handleQQBotRestart))
-	s.mux.HandleFunc("POST /api/qqbot/test", s.requireAuth(s.handleQQBotTest))
-	s.mux.HandleFunc("POST /api/qqbot/qr/start", s.requireAuth(s.handleQQBotQRStart))
-	s.mux.HandleFunc("GET /api/qqbot/qr/status", s.requireAuth(s.handleQQBotQRStatus))
-	s.mux.HandleFunc("POST /api/qqbot/qr/cancel", s.requireAuth(s.handleQQBotQRCancel))
+	s.mux.HandleFunc("GET /api/qqbot/status", s.requireAdmin(s.handleQQBotStatus))
+	s.mux.HandleFunc("PUT /api/qqbot/config", s.requireAdmin(s.handleQQBotUpdateConfig))
+	s.mux.HandleFunc("POST /api/qqbot/bind", s.requireAdmin(s.handleQQBotBind))
+	s.mux.HandleFunc("POST /api/qqbot/unbind", s.requireAdmin(s.handleQQBotUnbind))
+	s.mux.HandleFunc("POST /api/qqbot/restart", s.requireAdmin(s.handleQQBotRestart))
+	s.mux.HandleFunc("POST /api/qqbot/test", s.requireAdmin(s.handleQQBotTest))
+	s.mux.HandleFunc("POST /api/qqbot/qr/start", s.requireAdmin(s.handleQQBotQRStart))
+	s.mux.HandleFunc("GET /api/qqbot/qr/status", s.requireAdmin(s.handleQQBotQRStatus))
+	s.mux.HandleFunc("POST /api/qqbot/qr/cancel", s.requireAdmin(s.handleQQBotQRCancel))
 }
 
 func (s *Server) requireQQMgr(w http.ResponseWriter) bool {

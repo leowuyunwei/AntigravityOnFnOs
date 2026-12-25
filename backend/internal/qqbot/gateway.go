@@ -395,14 +395,22 @@ func (g *gatewayRunner) connectOnce(ctx context.Context) (connectedAt time.Time,
 				var ev c2cMessageEvent
 				if err := json.Unmarshal(payload.D, &ev); err == nil {
 					if g.cb.onMessage != nil {
-						go g.cb.onMessage(InboundMessage{
+						inMsg := InboundMessage{
 							Kind:        "c2c",
 							SenderID:    ev.Author.UserOpenID,
 							MessageID:   ev.ID,
 							Content:     ev.Content,
 							Timestamp:   ev.Timestamp,
 							Attachments: ev.Attachments,
-						})
+						}
+						go func() {
+							defer func() {
+								if r := recover(); r != nil {
+									g.log("[gateway] panic recovered in C2C handler: %v", r)
+								}
+							}()
+							g.cb.onMessage(inMsg)
+						}()
 					}
 				}
 
@@ -410,7 +418,7 @@ func (g *gatewayRunner) connectOnce(ctx context.Context) (connectedAt time.Time,
 				var ev groupMessageEvent
 				if err := json.Unmarshal(payload.D, &ev); err == nil {
 					if g.cb.onMessage != nil {
-						go g.cb.onMessage(InboundMessage{
+						inMsg := InboundMessage{
 							Kind:        "group",
 							SenderID:    ev.Author.MemberOpenID,
 							GroupOpenID: ev.GroupOpenID,
@@ -418,7 +426,15 @@ func (g *gatewayRunner) connectOnce(ctx context.Context) (connectedAt time.Time,
 							Content:     ev.Content,
 							Timestamp:   ev.Timestamp,
 							Attachments: ev.Attachments,
-						})
+						}
+						go func() {
+							defer func() {
+								if r := recover(); r != nil {
+									g.log("[gateway] panic recovered in GROUP handler: %v", r)
+								}
+							}()
+							g.cb.onMessage(inMsg)
+						}()
 					}
 				}
 
@@ -432,7 +448,7 @@ func (g *gatewayRunner) connectOnce(ctx context.Context) (connectedAt time.Time,
 						senderID = ev.GroupMemberOpenID
 					}
 					if g.cb.onInteraction != nil {
-						go g.cb.onInteraction(InboundInteraction{
+						inEv := InboundInteraction{
 							ID:          ev.ID,
 							Kind:        kind,
 							SenderID:    senderID,
@@ -440,7 +456,15 @@ func (g *gatewayRunner) connectOnce(ctx context.Context) (connectedAt time.Time,
 							ButtonID:    ev.Data.Resolved.ButtonID,
 							ButtonData:  ev.Data.Resolved.ButtonData,
 							MessageID:   ev.Data.Resolved.MessageID,
-						})
+						}
+						go func() {
+							defer func() {
+								if r := recover(); r != nil {
+									g.log("[gateway] panic recovered in INTERACTION handler: %v", r)
+								}
+							}()
+							g.cb.onInteraction(inEv)
+						}()
 					}
 				}
 			}

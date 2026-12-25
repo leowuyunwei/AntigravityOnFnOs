@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -110,12 +111,13 @@ type acpWorker struct {
 	activeMu   sync.Mutex
 	activeTurn *acpTurnContext
 
-	acpSessionID    string
-	availableModes  []acpModeInfo
-	configOptions   []acpConfigOption
-	lastModeSent    string
-	lastModelSent   string
-	lastEffortSent  string
+	acpSessionID   string
+	availableModes []acpModeInfo
+	configOptions  []acpConfigOption
+	optsMu         sync.Mutex
+	lastModeSent   string
+	lastModelSent  string
+	lastEffortSent string
 
 	timerMu   sync.Mutex
 	idleTimer *time.Timer
@@ -166,15 +168,45 @@ func (p *acpPool) closeAll() {
 		delete(p.workers, id)
 	}
 	p.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, w := range all {
-		w.Close()
+		wg.Add(1)
+		go func(worker *acpWorker) {
+			defer wg.Done()
+			worker.Close()
+		}(w)
+	}
+	wg.Wait()
+}
+
+func (w *acpWorker) isEOF() bool {
+	select {
+	case <-w.eofCh:
+		return true
+	default:
+		return false
 	}
 }
 
 func (w *acpWorker) isClosed() bool {
+	if w.isEOF() {
+		return true
+	}
 	w.timerMu.Lock()
 	defer w.timerMu.Unlock()
 	return w.closed
+}
+
+func (w *acpWorker) needsOptionReset(model, effort string) bool {
+	w.optsMu.Lock()
+	defer w.optsMu.Unlock()
+	if strings.TrimSpace(model) == "" && w.lastModelSent != "" {
+		return true
+	}
+	if strings.TrimSpace(effort) == "" && w.lastEffortSent != "" {
+		return true
+	}
+	return false
 }
 
 func (w *acpWorker) stopIdleTimer() {
@@ -344,6 +376,7 @@ func (w *acpWorker) readLoop(stdout io.Reader) {
 			delete(w.pendingRPC, id)
 		}
 		w.pendingMu.Unlock()
+		go w.Close()
 	}()
 
 	scanner := bufio.NewScanner(stdout)
@@ -400,7 +433,7 @@ func (w *acpWorker) handleNotification(method string, params json.RawMessage) {
 			ID json.RawMessage `json:"id"`
 		}
 		if json.Unmarshal(params, &p) == nil && len(p.ID) > 0 {
-			w.mgr.cancelPermissionByAgentID(string(p.ID))
+			w.mgr.cancelPermissionByAgentID(w.sessionID, strings.TrimSpace(string(p.ID)))
 		}
 	}
 }
@@ -490,7 +523,7 @@ func (w *acpWorker) handlePermissionRequest(id json.RawMessage, params json.RawM
 		title = "请求执行工具操作"
 	}
 
-	permReqID, pending := w.mgr.registerPendingPermission(turn.sessionID, string(id))
+	permReqID, pending := w.mgr.registerPendingPermission(turn.sessionID, strings.TrimSpace(string(id)))
 	defer w.mgr.deletePendingPermission(permReqID)
 
 	pr := &PermissionRequest{
@@ -527,6 +560,11 @@ func (w *acpWorker) handlePermissionRequest(id json.RawMessage, params json.RawM
 			PermissionRequest: pr,
 		})
 	case <-pending.agentCancelCh:
+		turn.emitSafe(ChatEvent{
+			Type:              "permission_resolved",
+			PermissionRequest: pr,
+		})
+	case <-w.eofCh:
 		turn.emitSafe(ChatEvent{
 			Type:              "permission_resolved",
 			PermissionRequest: pr,
@@ -856,11 +894,11 @@ func (m *Manager) deletePendingPermission(requestID string) {
 	m.permsMu.Unlock()
 }
 
-func (m *Manager) cancelPermissionByAgentID(agentReqID string) {
+func (m *Manager) cancelPermissionByAgentID(sessionID, agentReqID string) {
 	m.permsMu.Lock()
 	var target *pendingPermission
 	for _, p := range m.pendingPerms {
-		if p.agentReqID == agentReqID {
+		if p.sessionID == sessionID && p.agentReqID == agentReqID {
 			target = p
 			break
 		}
@@ -891,12 +929,41 @@ func (m *Manager) ResolvePermission(sessionID, requestID string, decision Permis
 	}
 }
 
-func acpWorkerSignature(bin, cwd, httpProxy, httpsProxy string) string {
-	return strings.Join([]string{bin, cwd, httpProxy, httpsProxy}, "\x00")
+func normalizeExtraDirs(dirs []string) []string {
+	if len(dirs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(dirs))
+	out := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out
 }
 
-func (m *Manager) spawnACPWorker(ctx context.Context, sessionID, bin, cwd, sig string, pooled bool) (*acpWorker, error) {
-	cmd := exec.Command(bin, "acp")
+func acpWorkerSignature(bin, cwd, httpProxy, httpsProxy, noProxy string, extraDirs []string) string {
+	return strings.Join([]string{
+		bin,
+		cwd,
+		httpProxy,
+		httpsProxy,
+		noProxy,
+		strings.Join(extraDirs, "\x1f"),
+	}, "\x00")
+}
+
+func (m *Manager) spawnACPWorker(ctx context.Context, sessionID, bin, cwd, sig string, extraDirs []string, pooled bool) (*acpWorker, error) {
+	args := []string{"acp"}
+	for _, dir := range extraDirs {
+		args = append(args, "--add-dir", dir)
+	}
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = cwd
 	cmd.Env = m.BuildEnv("NO_COLOR=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -989,13 +1056,14 @@ func (m *Manager) spawnACPWorker(ctx context.Context, sessionID, bin, cwd, sig s
 
 func (m *Manager) getOrSpawnACPWorker(ctx context.Context, req ChatRequest, bin, cwd string, pooled bool) (*acpWorker, error) {
 	cfg := m.cfgStore.Get()
-	sig := acpWorkerSignature(bin, cwd, cfg.HTTPProxy, cfg.HTTPSProxy)
+	extraDirs := normalizeExtraDirs(req.ExtraDirs)
+	sig := acpWorkerSignature(bin, cwd, cfg.HTTPProxy, cfg.HTTPSProxy, cfg.NoProxy, extraDirs)
 
 	if pooled && req.SessionID != "" {
 		m.acpPool.mu.Lock()
 		existing, ok := m.acpPool.workers[req.SessionID]
 		if ok {
-			if existing.isClosed() || existing.signature != sig {
+			if existing.isClosed() || existing.signature != sig || existing.needsOptionReset(req.Model, req.Effort) {
 				delete(m.acpPool.workers, req.SessionID)
 				m.acpPool.mu.Unlock()
 				existing.Close()
@@ -1009,7 +1077,7 @@ func (m *Manager) getOrSpawnACPWorker(ctx context.Context, req ChatRequest, bin,
 		}
 	}
 
-	w, err := m.spawnACPWorker(ctx, req.SessionID, bin, cwd, sig, pooled)
+	w, err := m.spawnACPWorker(ctx, req.SessionID, bin, cwd, sig, extraDirs, pooled)
 	if err != nil {
 		return nil, err
 	}
@@ -1146,17 +1214,25 @@ func (w *acpWorker) syncTurnOptions(ctx context.Context, req ChatRequest, allowB
 	}
 
 	// 2. Model
-	if req.Model != "" && req.Model != w.lastModelSent {
+	w.optsMu.Lock()
+	lastModel := w.lastModelSent
+	w.optsMu.Unlock()
+	if req.Model != "" && req.Model != lastModel {
 		if _, err := w.call(ctx, "session/set_model", map[string]any{
 			"sessionId": w.acpSessionID,
 			"modelId":   req.Model,
 		}); err == nil {
+			w.optsMu.Lock()
 			w.lastModelSent = req.Model
+			w.optsMu.Unlock()
 		}
 	}
 
 	// 3. Thinking / effort config option (if advertised by agent)
-	if req.Effort != "" && req.Effort != w.lastEffortSent {
+	w.optsMu.Lock()
+	lastEffort := w.lastEffortSent
+	w.optsMu.Unlock()
+	if req.Effort != "" && req.Effort != lastEffort {
 		for _, opt := range w.configOptions {
 			lower := strings.ToLower(opt.ID + " " + opt.Name + " " + opt.Category)
 			if strings.Contains(lower, "effort") || strings.Contains(lower, "thinking") || strings.Contains(lower, "reasoning") {
@@ -1165,7 +1241,9 @@ func (w *acpWorker) syncTurnOptions(ctx context.Context, req ChatRequest, allowB
 					"configId":  opt.ID,
 					"value":     req.Effort,
 				}); err == nil {
+					w.optsMu.Lock()
 					w.lastEffortSent = req.Effort
+					w.optsMu.Unlock()
 				}
 				break
 			}
@@ -1307,6 +1385,8 @@ func (m *Manager) runACPTurn(
 
 	if ctx.Err() != nil {
 		sendCancel()
+		// Close worker so late session/update notifications from the cancelled turn cannot leak into the next turn.
+		w.Close()
 		if res.Message.Error == "" {
 			res.Message.Error = "已停止生成"
 		}
@@ -1323,8 +1403,8 @@ func (m *Manager) runACPTurn(
 			res.Message.Error = errText
 		}
 		turn.emitSafe(ChatEvent{Type: "error", Error: res.Message.Error})
-		// If the process died or errored fatally, drop the worker so next turn starts fresh.
-		if w.isClosed() {
+		// If the process exited or EOF occurred, close and evict the worker so the next turn starts fresh.
+		if w.isEOF() || w.isClosed() {
 			w.Close()
 		}
 	} else if len(rawResp) > 0 {

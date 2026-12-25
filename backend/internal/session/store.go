@@ -176,6 +176,7 @@ func (s *Store) CreateWithOwner(ownerID, ownerUsername, title, workspace string,
 	}
 	s.sessions[sess.ID] = sess
 	if err := s.saveLocked(); err != nil {
+		delete(s.sessions, sess.ID)
 		return nil, err
 	}
 	return cloneSession(sess), nil
@@ -189,9 +190,11 @@ func (s *Store) Update(id string, fn func(*Session)) (*Session, error) {
 	if !ok {
 		return nil, ErrNotFound
 	}
+	prev := cloneSession(sess)
 	fn(sess)
 	sess.UpdatedAt = time.Now()
 	if err := s.saveLocked(); err != nil {
+		s.sessions[id] = prev
 		return nil, err
 	}
 	return cloneSession(sess), nil
@@ -200,11 +203,16 @@ func (s *Store) Update(id string, fn func(*Session)) (*Session, error) {
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.sessions[id]; !ok {
+	prev, ok := s.sessions[id]
+	if !ok {
 		return ErrNotFound
 	}
 	delete(s.sessions, id)
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.sessions[id] = prev
+		return err
+	}
+	return nil
 }
 
 func (s *Store) AppendMessage(id string, msg Message) (*Session, error) {

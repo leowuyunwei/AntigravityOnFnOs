@@ -21,6 +21,7 @@ const (
 	wsTicketTTL     = 30 * time.Second
 	maxLoginFails   = 10
 	rateLimitWindow = 5 * time.Minute
+	maxFailBuckets  = 4096
 )
 
 var (
@@ -40,6 +41,7 @@ type failBucket struct {
 type Manager struct {
 	cfgStore *config.Store
 
+	setupMu  sync.Mutex
 	mu       sync.Mutex
 	sessions map[string]time.Time
 	tickets  map[string]time.Time
@@ -64,6 +66,8 @@ func (m *Manager) IsAuthDisabled() bool {
 }
 
 func (m *Manager) SkipInitialSetup() error {
+	m.setupMu.Lock()
+	defer m.setupMu.Unlock()
 	if m.IsInitialized() {
 		return ErrAlreadyInitialized
 	}
@@ -80,6 +84,8 @@ func (m *Manager) SetupPassword(password string) (string, error) {
 	if len(password) < 6 {
 		return "", ErrWeakPassword
 	}
+	m.setupMu.Lock()
+	defer m.setupMu.Unlock()
 	if m.IsInitialized() {
 		return "", ErrAlreadyInitialized
 	}
@@ -128,10 +134,16 @@ func (m *Manager) ChangePassword(currentPassword, newPassword string) error {
 	if err != nil {
 		return err
 	}
-	return m.cfgStore.Update(func(c *config.Config) {
+	if err := m.cfgStore.Update(func(c *config.Config) {
 		c.PasswordHash = string(newHash)
 		c.AuthDisabled = false
-	})
+	}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	clear(m.sessions)
+	m.mu.Unlock()
+	return nil
 }
 
 func (m *Manager) Logout(token string) {
@@ -227,10 +239,22 @@ func ExtractToken(r *http.Request) string {
 }
 
 func ClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		if len(parts) > 0 {
-			return strings.TrimSpace(parts[0])
+	return ClientIPTrusted(r, false)
+}
+
+func ClientIPTrusted(r *http.Request, trustProxy bool) string {
+	if trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(parts[i])
+				if ip != "" {
+					return ip
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-Ip")); xri != "" {
+			return xri
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -270,8 +294,18 @@ func (m *Manager) recordFailure(ip string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now()
+	if len(m.fails) >= 64 {
+		m.pruneLocked()
+	}
 	b, ok := m.fails[ip]
-	if !ok || now.After(b.resetAt) {
+	if !ok {
+		if len(m.fails) >= maxFailBuckets {
+			return
+		}
+		m.fails[ip] = &failBucket{count: 1, resetAt: now.Add(rateLimitWindow)}
+		return
+	}
+	if now.After(b.resetAt) {
 		m.fails[ip] = &failBucket{count: 1, resetAt: now.Add(rateLimitWindow)}
 		return
 	}
@@ -294,6 +328,11 @@ func (m *Manager) pruneLocked() {
 	for k, exp := range m.tickets {
 		if now.After(exp) {
 			delete(m.tickets, k)
+		}
+	}
+	for k, b := range m.fails {
+		if now.After(b.resetAt) {
+			delete(m.fails, k)
 		}
 	}
 }

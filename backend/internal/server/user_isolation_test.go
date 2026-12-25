@@ -353,3 +353,174 @@ func TestAuthStatusAndAgyStatusUserContext(t *testing.T) {
 		t.Fatalf("unexpected agy status response: %d %s", agyResp.StatusCode, string(bodyBytes))
 	}
 }
+
+func TestNonAdminForbiddenOnPrivilegedEndpoints(t *testing.T) {
+	_, ts, cookie := setupUserTestServer(t, true)
+
+	checks := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPut, "/api/settings", `{"http_proxy":"http://evil:8080"}`},
+		{http.MethodGet, "/api/qqbot/status", ""},
+		{http.MethodPost, "/api/auth/ws-ticket", ""},
+		{http.MethodGet, "/api/terminal/ws?mode=shell", ""},
+	}
+	for _, tc := range checks {
+		resp := doUserReq(t, tc.method, ts.URL+tc.path, cookie, "1001", "bob", "false", tc.body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("non-admin %s %s expected 403, got %d", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+}
+
+func TestUploadHardeningLongNamesAndSharedIsolation(t *testing.T) {
+	_, ts, cookie := setupUserTestServer(t, true)
+	sessA := createSessionAsUser(t, ts.URL, cookie, "1000", "alice", "true", "Upload Test")
+
+	// Gateway users cannot upload to shared bucket.
+	sharedUp := uploadFileAsUser(t, ts.URL, cookie, "1000", "alice", "true", "shared", "a.txt", "data")
+	_ = sharedUp.Body.Close()
+	if sharedUp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("gateway upload to shared expected 400, got %d", sharedUp.StatusCode)
+	}
+	sharedDl := doUserReq(t, http.MethodGet, ts.URL+"/api/uploads/shared/a.txt", cookie, "1000", "alice", "true", "")
+	_ = sharedDl.Body.Close()
+	if sharedDl.StatusCode != http.StatusNotFound {
+		t.Fatalf("gateway download from shared expected 404, got %d", sharedDl.StatusCode)
+	}
+
+	// Long filename (>67 chars) uploads and downloads cleanly without 404.
+	longName := strings.Repeat("a", 75) + ".txt"
+	longResp := uploadFileAsUser(t, ts.URL, cookie, "1000", "alice", "true", sessA.ID, longName, "long-body")
+	defer longResp.Body.Close()
+	if longResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(longResp.Body)
+		t.Fatalf("long upload expected 200, got %d: %s", longResp.StatusCode, string(b))
+	}
+	var longAtt session.Attachment
+	if err := json.NewDecoder(longResp.Body).Decode(&longAtt); err != nil {
+		t.Fatalf("decode long att: %v", err)
+	}
+	dlLong := doUserReq(t, http.MethodGet, ts.URL+longAtt.URL, cookie, "1000", "alice", "true", "")
+	dlLongBody, _ := io.ReadAll(dlLong.Body)
+	_ = dlLong.Body.Close()
+	if dlLong.StatusCode != http.StatusOK || string(dlLongBody) != "long-body" {
+		t.Fatalf("long download failed: status=%d body=%q", dlLong.StatusCode, string(dlLongBody))
+	}
+
+	// Overlong extension (>80 chars) must not panic.
+	extName := "a." + strings.Repeat("x", 85)
+	extResp := uploadFileAsUser(t, ts.URL, cookie, "1000", "alice", "true", sessA.ID, extName, "ext-body")
+	_ = extResp.Body.Close()
+	if extResp.StatusCode != http.StatusOK {
+		t.Fatalf("overlong ext upload expected 200, got %d", extResp.StatusCode)
+	}
+
+	// HTML and SVG uploads must include nosniff, CSP sandbox, and attachment disposition.
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"evil.html", "<script>alert(1)</script>"},
+		{"evil.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`},
+		{"plain.txt", "hello"},
+	} {
+		up := uploadFileAsUser(t, ts.URL, cookie, "1000", "alice", "true", sessA.ID, tc.name, tc.content)
+		if up.StatusCode != http.StatusOK {
+			_ = up.Body.Close()
+			t.Fatalf("upload %s expected 200, got %d", tc.name, up.StatusCode)
+		}
+		var att session.Attachment
+		if err := json.NewDecoder(up.Body).Decode(&att); err != nil {
+			_ = up.Body.Close()
+			t.Fatalf("decode %s att: %v", tc.name, err)
+		}
+		_ = up.Body.Close()
+		if tc.name == "evil.svg" && att.IsImage {
+			t.Fatalf("expected svg attachment to have is_image=false")
+		}
+		dl := doUserReq(t, http.MethodGet, ts.URL+att.URL, cookie, "1000", "alice", "true", "")
+		_ = dl.Body.Close()
+		if dl.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("%s missing nosniff header", tc.name)
+		}
+		if dl.Header.Get("Content-Security-Policy") == "" {
+			t.Fatalf("%s missing CSP header", tc.name)
+		}
+		if !strings.HasPrefix(dl.Header.Get("Content-Disposition"), "attachment") {
+			t.Fatalf("%s expected attachment Content-Disposition, got %q", tc.name, dl.Header.Get("Content-Disposition"))
+		}
+	}
+}
+
+func TestChangePasswordInvalidatesOldSessions(t *testing.T) {
+	_, ts, oldCookie := setupUserTestServer(t, false)
+
+	changeResp := doUserReq(t, http.MethodPost, ts.URL+"/api/auth/change-password", oldCookie, "", "", "", `{"current_password":"secret-password","new_password":"new-secret-password"}`)
+	defer changeResp.Body.Close()
+	if changeResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(changeResp.Body)
+		t.Fatalf("change password expected 200, got %d: %s", changeResp.StatusCode, string(b))
+	}
+	var newCookie *http.Cookie
+	for _, c := range changeResp.Cookies() {
+		if c.Value != "" {
+			newCookie = c
+			break
+		}
+	}
+	if newCookie == nil {
+		t.Fatalf("expected fresh session cookie after change-password")
+	}
+
+	oldCheck := doUserReq(t, http.MethodGet, ts.URL+"/api/settings", oldCookie, "", "", "", "")
+	_ = oldCheck.Body.Close()
+	if oldCheck.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected old session invalidated (401), got %d", oldCheck.StatusCode)
+	}
+
+	newCheck := doUserReq(t, http.MethodGet, ts.URL+"/api/settings", newCookie, "", "", "", "")
+	_ = newCheck.Body.Close()
+	if newCheck.StatusCode != http.StatusOK {
+		t.Fatalf("expected new session valid (200), got %d", newCheck.StatusCode)
+	}
+}
+
+func TestLoginRateLimitIgnoresSpoofedXFFWhenUntrusted(t *testing.T) {
+	_, ts, _ := setupUserTestServer(t, false)
+
+	for i := 0; i < 10; i++ {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/login", bytes.NewBufferString(`{"password":"wrong-password"}`))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", "1.2.3.1"+string(rune('0'+i)))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("login attempt %d: %v", i, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d expected 401, got %d", i, resp.StatusCode)
+		}
+	}
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/login", bytes.NewBufferString(`{"password":"wrong-password"}`))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", "9.9.9.9")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("rate-limited attempt: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after 10 failures despite spoofed XFF, got %d", resp.StatusCode)
+	}
+}

@@ -35,6 +35,8 @@ type RemoteControlStatus struct {
 type remoteControlSupervisor struct {
 	mgr *Manager
 
+	ctrlMu sync.Mutex
+
 	mu           sync.Mutex
 	enabled      bool
 	running      bool
@@ -101,6 +103,12 @@ func (s *remoteControlSupervisor) Status() RemoteControlStatus {
 
 // Start launches the supervised background loop if not already active.
 func (s *remoteControlSupervisor) Start() {
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	s.startLocked()
+}
+
+func (s *remoteControlSupervisor) startLocked() {
 	s.mu.Lock()
 	if s.enabled && s.doneCh != nil {
 		s.mu.Unlock()
@@ -122,6 +130,12 @@ func (s *remoteControlSupervisor) Start() {
 
 // Stop gracefully terminates the child process and waits for the supervisor loop to exit.
 func (s *remoteControlSupervisor) Stop() {
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
+	s.stopLocked()
+}
+
+func (s *remoteControlSupervisor) stopLocked() {
 	s.mu.Lock()
 	if !s.enabled && s.doneCh == nil {
 		s.mu.Unlock()
@@ -157,14 +171,16 @@ func (s *remoteControlSupervisor) Stop() {
 
 // Restart stops and restarts the supervisor if it is currently enabled.
 func (s *remoteControlSupervisor) Restart() bool {
+	s.ctrlMu.Lock()
+	defer s.ctrlMu.Unlock()
 	s.mu.Lock()
 	wasEnabled := s.enabled
 	s.mu.Unlock()
 	if !wasEnabled {
 		return false
 	}
-	s.Stop()
-	s.Start()
+	s.stopLocked()
+	s.startLocked()
 	return true
 }
 
@@ -281,11 +297,13 @@ func (s *remoteControlSupervisor) runLoop(stopCh <-chan struct{}, doneCh chan st
 		select {
 		case <-stopCh:
 			s.mu.Lock()
-			s.cmd = nil
-			s.running = false
-			s.pid = 0
-			s.state = "stopped"
-			s.startedAt = time.Time{}
+			if s.cmd == cmd {
+				s.cmd = nil
+				s.running = false
+				s.pid = 0
+				s.state = "stopped"
+				s.startedAt = time.Time{}
+			}
 			s.appendLogLocked("[manager] 后台远程控制守护进程已停止")
 			s.mu.Unlock()
 			return

@@ -45,6 +45,9 @@ start_app() {
   fi
 
   log_msg "Starting Antigravity for fnOS on unix://${SOCKET_PATH} (prefix=${GATEWAY_PREFIX}, user=$(id -un))..."
+  if [ -S "${SOCKET_PATH}" ]; then
+    rm -f "${SOCKET_PATH}"
+  fi
   export AGY_DATA_DIR="${DATA_DIR}"
   export AGY_HOME_DIR="${DATA_DIR}/home"
   export HOME="${DATA_DIR}/home"
@@ -72,6 +75,8 @@ start_app() {
   done
 
   log_msg "ERROR: gateway socket did not appear in time: ${SOCKET_PATH}"
+  kill -TERM "${pid}" 2>/dev/null || true
+  rm -f "${PID_FILE}" "${SOCKET_PATH}"
   printf 'Antigravity socket did not appear: %s\n' "${SOCKET_PATH}" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
   exit 1
 }

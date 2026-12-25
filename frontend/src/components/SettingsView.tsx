@@ -1162,7 +1162,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <input
                   type="checkbox"
                   checked={form.allow_dangerous_skip}
-                  onChange={(e) => setForm({ ...form, allow_dangerous_skip: e.target.checked })}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setForm((prev) => ({
+                      ...prev,
+                      allow_dangerous_skip: checked,
+                      default_permission_mode:
+                        !checked && prev.default_permission_mode === 'bypass'
+                          ? 'default'
+                          : prev.default_permission_mode,
+                    }));
+                  }}
                   className="mt-0.5 rounded border-slate-300 text-amber-600 dark:border-slate-600 dark:bg-slate-900"
                 />
                 <div>

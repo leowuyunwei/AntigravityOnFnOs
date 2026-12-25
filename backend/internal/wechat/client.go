@@ -383,6 +383,9 @@ func (c *Client) SendText(ctx context.Context, baseURL, token, toUserID, context
 
 	chunks := SplitText(text, MaxMessageChars)
 	for _, chunk := range chunks {
+		if strings.TrimSpace(chunk) == "" {
+			continue
+		}
 		msg := map[string]any{
 			"from_user_id":  "",
 			"to_user_id":    toUserID,

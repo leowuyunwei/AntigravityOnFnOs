@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -63,9 +64,7 @@ func New(
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  8192,
 			WriteBufferSize: 8192,
-			// Allow access via fnOS unified gateway, NAS LAN IP, custom domain, or fnConnect relay;
-			// actual access control is enforced by session cookie / single-use WS ticket.
-			CheckOrigin: func(r *http.Request) bool { return true },
+			CheckOrigin:     isSameOriginWS,
 		},
 		mux:          http.NewServeMux(),
 		runMgr:       newChatRunManager(),
@@ -115,19 +114,19 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 
 	// Authenticated routes
-	s.mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
-	s.mux.HandleFunc("POST /api/auth/ws-ticket", s.requireAuth(s.handleWSTicket))
+	s.mux.HandleFunc("POST /api/auth/change-password", s.requireAdmin(s.handleChangePassword))
+	s.mux.HandleFunc("POST /api/auth/ws-ticket", s.requireAdmin(s.handleWSTicket))
 
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
-	s.mux.HandleFunc("PUT /api/settings", s.requireAuth(s.handleUpdateSettings))
-	s.mux.HandleFunc("POST /api/settings/test-proxy", s.requireAuth(s.handleTestProxy))
+	s.mux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handleUpdateSettings))
+	s.mux.HandleFunc("POST /api/settings/test-proxy", s.requireAdmin(s.handleTestProxy))
 
 	s.mux.HandleFunc("GET /api/agy/status", s.requireAuth(s.handleAgyStatus))
 	s.mux.HandleFunc("GET /api/agy/models", s.requireAuth(s.handleAgyModels))
-	s.mux.HandleFunc("POST /api/agy/install", s.requireAuth(s.handleAgyInstall))
+	s.mux.HandleFunc("POST /api/agy/install", s.requireAdmin(s.handleAgyInstall))
 
-	s.mux.HandleFunc("GET /api/remote-control/status", s.requireAuth(s.handleRemoteControlStatus))
-	s.mux.HandleFunc("POST /api/remote-control/restart", s.requireAuth(s.handleRemoteControlRestart))
+	s.mux.HandleFunc("GET /api/remote-control/status", s.requireAdmin(s.handleRemoteControlStatus))
+	s.mux.HandleFunc("POST /api/remote-control/restart", s.requireAdmin(s.handleRemoteControlRestart))
 
 	s.registerQQBotRoutes()
 	s.registerWeChatRoutes()
@@ -163,6 +162,72 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		user := s.currentUser(r)
+		if user.FromGateway && !user.IsAdmin {
+			writeError(w, http.StatusForbidden, "仅飞牛管理员可执行此操作")
+			return
+		}
+		next(w, r)
+	})
+}
+
+func (s *Server) canAccessConversation(user RequestUser, convID string) bool {
+	if !user.FromGateway || convID == "" {
+		return true
+	}
+	for _, sum := range s.sessStore.List() {
+		if sum.ConversationID != convID {
+			continue
+		}
+		if sum.OwnerID != "" {
+			if sum.OwnerID != user.ID {
+				return false
+			}
+		} else if !user.IsAdmin {
+			return false
+		}
+	}
+	return true
+}
+
+func isSameOriginWS(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	origHost := strings.ToLower(u.Host)
+	candidates := []string{strings.ToLower(strings.TrimSpace(r.Host))}
+	for _, h := range []string{"X-Forwarded-Host", "X-Original-Host"} {
+		raw := strings.TrimSpace(r.Header.Get(h))
+		if raw != "" {
+			first := strings.TrimSpace(strings.Split(raw, ",")[0])
+			if first != "" {
+				candidates = append(candidates, strings.ToLower(first))
+			}
+		}
+	}
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		if origHost == cand {
+			return true
+		}
+		// Match host without explicit default port (:80 / :443).
+		if strings.TrimSuffix(strings.TrimSuffix(origHost, ":80"), ":443") ==
+			strings.TrimSuffix(strings.TrimSuffix(cand, ":80"), ":443") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -220,7 +285,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	token, err := s.authMgr.Login(auth.ClientIP(r), body.Password)
+	token, err := s.authMgr.Login(auth.ClientIPTrusted(r, s.trustGatewayHeaders), body.Password)
 	if err != nil {
 		code := http.StatusUnauthorized
 		if errors.Is(err, auth.ErrRateLimited) {
@@ -249,7 +314,6 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	wasDisabled := s.authMgr.IsAuthDisabled()
 	if err := s.authMgr.ChangePassword(body.CurrentPassword, body.NewPassword); err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, auth.ErrInvalidPassword) {
@@ -258,11 +322,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, err.Error())
 		return
 	}
-	// If password protection was previously off, issue a session cookie so the current browser stays signed in.
-	if wasDisabled {
-		if token, err := s.authMgr.IssueSession(); err == nil {
-			s.authMgr.SetSessionCookie(w, r, token)
-		}
+	// All previous sessions are invalidated on password change; issue a fresh cookie so the caller stays signed in.
+	if token, err := s.authMgr.IssueSession(); err == nil {
+		s.authMgr.SetSessionCookie(w, r, token)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -323,6 +385,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if body.DefaultEffort != nil {
 			c.DefaultEffort = strings.TrimSpace(*body.DefaultEffort)
 		}
+		if body.AllowDangerousSkip != nil {
+			c.AllowDangerousSkip = *body.AllowDangerousSkip
+		}
 		if body.DefaultPermissionMode != nil {
 			mode := strings.TrimSpace(*body.DefaultPermissionMode)
 			switch mode {
@@ -330,8 +395,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 				c.DefaultPermissionMode = mode
 			}
 		}
-		if body.AllowDangerousSkip != nil {
-			c.AllowDangerousSkip = *body.AllowDangerousSkip
+		if !c.AllowDangerousSkip && c.DefaultPermissionMode == "bypass" {
+			c.DefaultPermissionMode = "default"
 		}
 		if body.DefaultWorkspace != nil {
 			c.DefaultWorkspace = strings.TrimSpace(*body.DefaultWorkspace)
@@ -774,6 +839,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) executeChatRun(run *chatRun, req agy.ChatRequest) {
+	defer run.Cancel()
 	defer s.runMgr.Release(run.sessionID, run)
 
 	result, runErr := s.chatRunner(run.ctx, req, run.onEvent)
@@ -943,15 +1009,19 @@ func (s *Server) handleSessionPermission(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
-	ticket := r.URL.Query().Get("ticket")
-	authed := false
-	if ticket != "" && s.authMgr.ConsumeWSTicket(ticket) {
-		authed = true
-	} else if _, ok := s.authMgr.ValidateRequest(r); ok {
-		authed = true
+	user := s.currentUser(r)
+	if user.FromGateway && !user.IsAdmin {
+		writeError(w, http.StatusForbidden, "仅飞牛管理员可使用内置终端")
+		return
 	}
-	if !authed {
+	ticket := strings.TrimSpace(r.URL.Query().Get("ticket"))
+	if ticket == "" || !s.authMgr.ConsumeWSTicket(ticket) {
 		writeError(w, http.StatusUnauthorized, "WebSocket 鉴权失败")
+		return
+	}
+	convID := strings.TrimSpace(r.URL.Query().Get("conversation"))
+	if convID != "" && !s.canAccessConversation(user, convID) {
+		writeError(w, http.StatusForbidden, "无权访问该会话")
 		return
 	}
 
@@ -963,11 +1033,21 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 
 	cols, _ := strconv.Atoi(r.URL.Query().Get("cols"))
 	rows, _ := strconv.Atoi(r.URL.Query().Get("rows"))
+	if cols < 0 {
+		cols = 0
+	} else if cols > 1000 {
+		cols = 1000
+	}
+	if rows < 0 {
+		rows = 0
+	} else if rows > 500 {
+		rows = 500
+	}
 
 	opts := agy.PTYOptions{
 		Mode:           r.URL.Query().Get("mode"),
 		Workspace:      r.URL.Query().Get("workspace"),
-		ConversationID: r.URL.Query().Get("conversation"),
+		ConversationID: convID,
 		Cols:           uint16(cols),
 		Rows:           uint16(rows),
 	}

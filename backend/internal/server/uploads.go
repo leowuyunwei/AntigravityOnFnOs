@@ -19,18 +19,69 @@ const maxUploadSize = 20 << 20 // 20 MB per file
 
 var safeSegmentRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 
-func sanitizeSegment(s string) string {
+func sanitizeSegmentMax(s string, maxLen int) string {
 	s = strings.TrimSpace(filepath.Base(s))
 	s = safeSegmentRe.ReplaceAllString(s, "_")
 	s = strings.Trim(s, "._")
 	if s == "" {
 		return "file"
 	}
-	if len(s) > 80 {
+	if maxLen > 0 && len(s) > maxLen {
 		ext := filepath.Ext(s)
-		s = s[:80-len(ext)] + ext
+		if len(ext) > 0 && len(ext) <= 16 && len(ext) < maxLen {
+			s = s[:maxLen-len(ext)] + ext
+		} else {
+			s = s[:maxLen]
+		}
+		s = strings.Trim(s, "._")
+		if s == "" {
+			return "file"
+		}
 	}
 	return s
+}
+
+func sanitizeSegment(s string) string {
+	return sanitizeSegmentMax(s, 80)
+}
+
+func validatePathSegment(s string) (string, bool) {
+	if s == "" || s == "." || s == ".." {
+		return "", false
+	}
+	if strings.ContainsAny(s, "/\\\x00") || strings.Contains(s, "..") {
+		return "", false
+	}
+	if filepath.Base(s) != s {
+		return "", false
+	}
+	return s, true
+}
+
+func isSafeRasterImage(filePath string) bool {
+	ext := strings.ToLower(filepath.Ext(filePath))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico":
+	default:
+		return false
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 512)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+	detected := strings.ToLower(http.DetectContentType(buf[:n]))
+	switch detected {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) uploadsBaseDir() string {
@@ -44,8 +95,14 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionID := sanitizeSegment(r.FormValue("session_id"))
-	if sessionID == "" || sessionID == "file" {
+	user := s.currentUser(r)
+	rawSessionID := strings.TrimSpace(r.FormValue("session_id"))
+	sessionID := sanitizeSegment(rawSessionID)
+	if rawSessionID == "" || rawSessionID == "shared" || sessionID == "" || sessionID == "file" {
+		if user.FromGateway {
+			writeError(w, http.StatusBadRequest, "缺少有效的会话 ID")
+			return
+		}
 		sessionID = "shared"
 	}
 	if sessionID != "shared" {
@@ -78,18 +135,20 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		mimeType = extMime
 	}
 
-	isImage := strings.HasPrefix(mimeType, "image/")
+	isImage := strings.HasPrefix(strings.ToLower(mimeType), "image/") && !strings.Contains(strings.ToLower(mimeType), "svg")
 	ext := strings.ToLower(filepath.Ext(header.Filename))
 	switch ext {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg":
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
 		isImage = true
+	case ".svg":
+		isImage = false
 	}
 
 	randBuf := make([]byte, 6)
 	_, _ = rand.Read(randBuf)
 	id := hex.EncodeToString(randBuf)
 
-	safeName := sanitizeSegment(header.Filename)
+	safeName := sanitizeSegmentMax(header.Filename, 64)
 	storedName := id + "_" + safeName
 
 	dir := filepath.Join(s.uploadsBaseDir(), sessionID)
@@ -133,9 +192,22 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
-	sessionID := sanitizeSegment(r.PathValue("sessionId"))
-	filename := sanitizeSegment(r.PathValue("filename"))
-	if sessionID != "shared" {
+	sessionID, ok := validatePathSegment(r.PathValue("sessionId"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "无效路径")
+		return
+	}
+	filename, ok := validatePathSegment(r.PathValue("filename"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "无效路径")
+		return
+	}
+	if sessionID == "shared" {
+		if s.currentUser(r).FromGateway {
+			writeError(w, http.StatusNotFound, "文件不存在")
+			return
+		}
+	} else {
 		if _, _, err := s.getAccessibleSession(r, sessionID); err != nil {
 			if errors.Is(err, session.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "文件不存在")
@@ -154,9 +226,20 @@ func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := os.Stat(fullPath); err != nil {
+	info, err := os.Stat(fullPath)
+	if err != nil || info.IsDir() {
 		writeError(w, http.StatusNotFound, "文件不存在")
 		return
+	}
+
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'none'; script-src 'none'; sandbox")
+	if !isSafeRasterImage(fullPath) {
+		disp := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+		if disp == "" {
+			disp = "attachment"
+		}
+		w.Header().Set("Content-Disposition", disp)
 	}
 	http.ServeFile(w, r, fullPath)
 }

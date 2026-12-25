@@ -158,6 +158,19 @@ func (c *Client) GetAccessToken(ctx context.Context) (string, error) {
 }
 
 func (c *Client) doAPI(ctx context.Context, method, path string, body any, out any) error {
+	err := c.doAPIOnce(ctx, method, path, body, out)
+	if err == nil {
+		return nil
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.HTTPStatus == http.StatusUnauthorized {
+		c.ClearTokenCache()
+		return c.doAPIOnce(ctx, method, path, body, out)
+	}
+	return err
+}
+
+func (c *Client) doAPIOnce(ctx context.Context, method, path string, body any, out any) error {
 	token, err := c.GetAccessToken(ctx)
 	if err != nil {
 		return err

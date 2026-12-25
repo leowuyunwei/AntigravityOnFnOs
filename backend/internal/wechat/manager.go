@@ -413,6 +413,7 @@ func (m *Manager) Unbind() (Status, error) {
 	m.cfg.BaseURL = DefaultQRBaseURL
 	m.cfg.OwnerUserID = ""
 	m.cfg.ConnectedAt = ""
+	m.state.Conversations = make(map[string]string)
 	m.state.GetUpdatesBuf = ""
 	m.state.LastUserID = ""
 	m.state.ContextTokens = make(map[string]string)

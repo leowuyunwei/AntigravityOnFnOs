@@ -8,14 +8,14 @@ import (
 )
 
 func (s *Server) registerWeChatRoutes() {
-	s.mux.HandleFunc("GET /api/wechat/status", s.requireAuth(s.handleWeChatStatus))
-	s.mux.HandleFunc("PUT /api/wechat/config", s.requireAuth(s.handleWeChatUpdateConfig))
-	s.mux.HandleFunc("POST /api/wechat/unbind", s.requireAuth(s.handleWeChatUnbind))
-	s.mux.HandleFunc("POST /api/wechat/restart", s.requireAuth(s.handleWeChatRestart))
-	s.mux.HandleFunc("POST /api/wechat/test", s.requireAuth(s.handleWeChatTest))
-	s.mux.HandleFunc("POST /api/wechat/qr/start", s.requireAuth(s.handleWeChatQRStart))
-	s.mux.HandleFunc("GET /api/wechat/qr/status", s.requireAuth(s.handleWeChatQRStatus))
-	s.mux.HandleFunc("POST /api/wechat/qr/cancel", s.requireAuth(s.handleWeChatQRCancel))
+	s.mux.HandleFunc("GET /api/wechat/status", s.requireAdmin(s.handleWeChatStatus))
+	s.mux.HandleFunc("PUT /api/wechat/config", s.requireAdmin(s.handleWeChatUpdateConfig))
+	s.mux.HandleFunc("POST /api/wechat/unbind", s.requireAdmin(s.handleWeChatUnbind))
+	s.mux.HandleFunc("POST /api/wechat/restart", s.requireAdmin(s.handleWeChatRestart))
+	s.mux.HandleFunc("POST /api/wechat/test", s.requireAdmin(s.handleWeChatTest))
+	s.mux.HandleFunc("POST /api/wechat/qr/start", s.requireAdmin(s.handleWeChatQRStart))
+	s.mux.HandleFunc("GET /api/wechat/qr/status", s.requireAdmin(s.handleWeChatQRStatus))
+	s.mux.HandleFunc("POST /api/wechat/qr/cancel", s.requireAdmin(s.handleWeChatQRCancel))
 }
 
 func (s *Server) requireWeChatMgr(w http.ResponseWriter) bool {

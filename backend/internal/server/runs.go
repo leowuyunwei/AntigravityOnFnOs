@@ -249,6 +249,7 @@ func (r *chatRun) finish(status, convID string, usage *session.TokenUsage, errMs
 		close(sub.ch)
 	}
 	close(r.doneCh)
+	r.cancel()
 }
 
 func (r *chatRun) broadcastLocked(ev runStreamEvent) {

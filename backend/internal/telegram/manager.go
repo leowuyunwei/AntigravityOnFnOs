@@ -455,7 +455,12 @@ func (m *Manager) Unbind() (Status, error) {
 	m.cfg.BotToken = ""
 	m.cfg.BotID = 0
 	m.cfg.BotUsername = ""
+	m.cfg.OwnerUserID = ""
+	m.cfg.RestrictToOwner = false
+	m.cfg.AllowedUsers = []string{}
+	m.cfg.AllowedChats = []string{}
 	m.cfg.ConnectedAt = ""
+	m.state.Conversations = make(map[string]string)
 	m.state.LastUpdateID = 0
 	m.state.LastChatID = 0
 	m.connected = false

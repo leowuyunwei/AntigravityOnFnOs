@@ -98,9 +98,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     }
   }, [theme]);
 
+  const lastHandledNonceRef = useRef<number | undefined>(launchRequest?.nonce);
+
   // Sync external handoff request (e.g., "Open in Terminal" from ChatView)
   useEffect(() => {
     if (!launchRequest) return;
+    if (lastHandledNonceRef.current === launchRequest.nonce) return;
+    lastHandledNonceRef.current = launchRequest.nonce;
     setMode(launchRequest.mode);
     if (launchRequest.workspace) setWorkspace(launchRequest.workspace);
     setConversationId(launchRequest.conversationId || '');

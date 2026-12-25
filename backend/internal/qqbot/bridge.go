@@ -333,6 +333,15 @@ func (b *bridge) presentPermissionPrompt(ctx context.Context, client *Client, co
 	sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	cancelApproval := func() {
+		b.mu.Lock()
+		if cur, ok := b.approvals[convKey]; ok && cur != nil && cur.RequestID == pr.RequestID {
+			delete(b.approvals, convKey)
+		}
+		b.mu.Unlock()
+		_ = b.mgr.agyMgr.ResolvePermission(pr.SessionID, pr.RequestID, agy.PermissionDecision{Cancelled: true})
+	}
+
 	// Use action.type=2 (enter: true) because QQ Open Platform requires a public HTTPS Webhook URL
 	// for action.type=1 callbacks on WebSocket-only bots (otherwise QQ shows "第三方请求失败").
 	keyboard := buildApprovalKeyboard(pr, false)
@@ -341,11 +350,13 @@ func (b *bridge) presentPermissionPrompt(ctx context.Context, client *Client, co
 	if err != nil {
 		if !isClientRejection(err) {
 			b.mgr.appendLog("[bridge] 发送权限审批按钮消息失败: %v", err)
+			cancelApproval()
 			return
 		}
 		b.mgr.appendLog("[bridge] 平台不支持按钮/Markdown 审批消息，自动降级为纯文本回复: %v", err)
 		if fallbackErr := client.SendText(sendCtx, msg.Kind, msg.TargetID(), msg.MessageID, plainText, 0); fallbackErr != nil {
 			b.mgr.appendLog("[bridge] 发送纯文本权限审批提示失败: %v", fallbackErr)
+			cancelApproval()
 		}
 		return
 	}
@@ -868,7 +879,8 @@ func (b *bridge) uploadsBaseDir() string {
 }
 
 func (b *bridge) downloadAttachments(ctx context.Context, sessionID string, inbound []InboundAttachment) []session.Attachment {
-	dir := filepath.Join(b.uploadsBaseDir(), sanitizeFilename(sessionID))
+	safeSessID := sanitizeFilename(sessionID, 80)
+	dir := filepath.Join(b.uploadsBaseDir(), safeSessID)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		b.mgr.appendLog("[bridge] 创建附件目录失败: %v", err)
 		return nil
@@ -926,7 +938,7 @@ func (b *bridge) downloadAttachments(ctx context.Context, sessionID string, inbo
 		randBuf := make([]byte, 6)
 		_, _ = rand.Read(randBuf)
 		id := hex.EncodeToString(randBuf)
-		storedName := id + "_" + sanitizeFilename(origName)
+		storedName := id + "_" + sanitizeFilename(origName, 64)
 		destPath := filepath.Join(dir, storedName)
 
 		f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
@@ -947,7 +959,7 @@ func (b *bridge) downloadAttachments(ctx context.Context, sessionID string, inbo
 			ID:       id,
 			Name:     origName,
 			Path:     destPath,
-			URL:      "/api/uploads/" + sanitizeFilename(sessionID) + "/" + storedName,
+			URL:      "/api/uploads/" + safeSessID + "/" + storedName,
 			MimeType: mimeType,
 			Size:     int64(w1) + w2,
 			IsImage:  isImage,
@@ -961,16 +973,24 @@ func cleanInboundContent(raw string) string {
 	return strings.TrimSpace(cleaned)
 }
 
-func sanitizeFilename(s string) string {
+func sanitizeFilename(s string, maxLen int) string {
 	s = strings.TrimSpace(filepath.Base(s))
 	s = safeFileSegRe.ReplaceAllString(s, "_")
 	s = strings.Trim(s, "._")
 	if s == "" {
 		return "file"
 	}
-	if len(s) > 80 {
+	if maxLen > 0 && len(s) > maxLen {
 		ext := filepath.Ext(s)
-		s = s[:80-len(ext)] + ext
+		if len(ext) > 0 && len(ext) <= 16 && len(ext) < maxLen {
+			s = s[:maxLen-len(ext)] + ext
+		} else {
+			s = s[:maxLen]
+		}
+		s = strings.Trim(s, "._")
+		if s == "" {
+			return "file"
+		}
 	}
 	return s
 }

@@ -32,6 +32,7 @@ interface SidebarProps {
   onLogout: () => void;
   authDisabled: boolean;
   currentUser?: CurrentUser | null;
+  isAdmin?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -65,6 +66,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   authDisabled,
   currentUser,
+  isAdmin = true,
   mobileOpen,
   onCloseMobile,
 }) => {
@@ -104,29 +106,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span>Web Chat 对话</span>
         </button>
 
-        <button
-          onClick={() => onSelectTab('terminal')}
-          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
-            activeTab === 'terminal'
-              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
-              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
-          }`}
-        >
-          <Terminal className="h-4 w-4" />
-          <span>内置 Web 终端</span>
-        </button>
+        {isAdmin && (
+          <>
+            <button
+              onClick={() => onSelectTab('terminal')}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
+                activeTab === 'terminal'
+                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+              }`}
+            >
+              <Terminal className="h-4 w-4" />
+              <span>内置 Web 终端</span>
+            </button>
 
-        <button
-          onClick={() => onSelectTab('settings')}
-          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
-            activeTab === 'settings'
-              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
-              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
-          }`}
-        >
-          <Settings className="h-4 w-4" />
-          <span>设置中心</span>
-        </button>
+            <button
+              onClick={() => onSelectTab('settings')}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
+                activeTab === 'settings'
+                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+              <span>设置中心</span>
+            </button>
+          </>
+        )}
       </nav>
 
       {/* Current NAS user indicator (shown when accessed through fnOS unified gateway) */}
@@ -242,8 +248,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Bottom status, theme toggle & logout */}
       <div className="space-y-2 border-t border-slate-200 p-3 dark:border-slate-800">
         <div
-          onClick={() => onSelectTab('settings')}
-          className="cursor-pointer rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/70 dark:hover:border-slate-700"
+          onClick={() => {
+            if (isAdmin) onSelectTab('settings');
+          }}
+          className={`rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] transition dark:border-slate-800 dark:bg-slate-950/70 ${
+            isAdmin ? 'cursor-pointer hover:border-slate-300 dark:hover:border-slate-700' : ''
+          }`}
         >
           <div className="flex items-center justify-between">
             <span className="font-medium text-slate-700 dark:text-slate-300">agy 状态</span>

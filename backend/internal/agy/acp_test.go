@@ -247,3 +247,142 @@ func TestACPInteractivePermissionFlow(t *testing.T) {
 		t.Fatalf("unexpected bypass content: %q", res2.Message.Content)
 	}
 }
+
+func TestACPExtraDirsAndDeadWorkerRecovery(t *testing.T) {
+	const script = `#!/usr/bin/env python3
+import json
+import sys
+
+args = sys.argv[1:]
+extra_dirs = []
+i = 0
+while i < len(args):
+    if args[i] == "--add-dir" and i + 1 < len(args):
+        extra_dirs.append(args[i + 1])
+        i += 2
+    else:
+        i += 1
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+    elif method in ("session/new", "session/resume", "session/load"):
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "s-extra"}})
+    elif method == "session/prompt":
+        prompt_text = ((params.get("prompt") or [{}])[0]).get("text", "")
+        if prompt_text == "crash":
+            sys.exit(2)
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-extra",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "dirs=" + ",".join(extra_dirs)}
+                }
+            }
+        })
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+`
+	tmpDir := t.TempDir()
+	paths := config.Paths{
+		DataDir:      tmpDir,
+		HomeDir:      filepath.Join(tmpDir, "home"),
+		BinDir:       filepath.Join(tmpDir, "bin"),
+		ConfigFile:   filepath.Join(tmpDir, "config.json"),
+		SessionsFile: filepath.Join(tmpDir, "sessions.json"),
+	}
+	store, err := config.NewStore(paths)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fakeBin := filepath.Join(paths.BinDir, "agy")
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+	if err := store.Update(func(c *config.Config) {
+		c.AgyBinaryPath = fakeBin
+		c.PersistentIdleMinutes = 5
+	}); err != nil {
+		t.Fatalf("store update: %v", err)
+	}
+
+	mgr := NewManager(store)
+	defer mgr.CloseAll()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	dirA := filepath.Join(tmpDir, "dirA")
+	dirB := filepath.Join(tmpDir, "dirB")
+	res1, err := mgr.RunChat(ctx, ChatRequest{
+		SessionID: "sess-extra",
+		Prompt:    "check",
+		Workspace: tmpDir,
+		ExtraDirs: []string{dirB, dirA, dirB},
+	}, func(ChatEvent) {})
+	if err != nil {
+		t.Fatalf("first RunChat failed: %v", err)
+	}
+	want := "dirs=" + dirA + "," + dirB
+	if res1.Message.Content != want {
+		t.Fatalf("expected %q, got %q", want, res1.Message.Content)
+	}
+
+	// Trigger subprocess crash; subsequent turn must automatically respawn a fresh worker.
+	resCrash, err := mgr.RunChat(ctx, ChatRequest{
+		SessionID:      "sess-extra",
+		ConversationID: res1.ConversationID,
+		Prompt:         "crash",
+		Workspace:      tmpDir,
+		ExtraDirs:      []string{dirA, dirB},
+	}, func(ChatEvent) {})
+	if err != nil {
+		t.Fatalf("crash turn returned unexpected error: %v", err)
+	}
+	if resCrash.Message.Error == "" {
+		t.Fatalf("expected crash turn to report message error")
+	}
+
+	resRecovered, err := mgr.RunChat(ctx, ChatRequest{
+		SessionID:      "sess-extra",
+		ConversationID: res1.ConversationID,
+		Prompt:         "after-crash",
+		Workspace:      tmpDir,
+		ExtraDirs:      []string{dirA, dirB},
+	}, func(ChatEvent) {})
+	if err != nil {
+		t.Fatalf("recovery RunChat failed: %v", err)
+	}
+	if resRecovered.Message.Content != want {
+		t.Fatalf("expected recovered %q, got %q", want, resRecovered.Message.Content)
+	}
+}
+
+func TestCancelPermissionByAgentIDScopedToSession(t *testing.T) {
+	mgr, _ := newTestManager(t)
+	_, pA := mgr.registerPendingPermission("sess-A", "1")
+	_, pB := mgr.registerPendingPermission("sess-B", "1")
+
+	mgr.cancelPermissionByAgentID("sess-A", "1")
+
+	select {
+	case <-pA.agentCancelCh:
+	default:
+		t.Fatalf("expected session A permission to be cancelled")
+	}
+	select {
+	case <-pB.agentCancelCh:
+		t.Fatalf("did not expect session B permission to be cancelled")
+	default:
+	}
+}

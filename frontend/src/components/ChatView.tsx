@@ -125,6 +125,7 @@ interface ChatViewProps {
   settings: AppSettings | null;
   agyStatus: AgyStatus | null;
   models: ModelOption[];
+  isAdmin?: boolean;
   onRefreshModels: () => void;
   onRefreshStatus: () => void;
   onSessionUpdated: (sess: ChatSession) => void;
@@ -219,6 +220,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   settings,
   agyStatus,
   models,
+  isAdmin = true,
   onRefreshModels,
   onRefreshStatus,
   onSessionUpdated,
@@ -423,6 +425,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const backoffMs = [800, 1500, 3000, 5000];
     const maxConsecutiveErrors = 60;
     let attempt = 0;
+    let lastProgressSeq = -1;
     let firstAttempt = initialConnect;
 
     while (!controller.signal.aborted && streamTokenRef.current === token) {
@@ -446,7 +449,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
           sessionId,
           (ev) => {
             if (streamTokenRef.current !== token) return;
-            attempt = 0;
+            const evSeq = typeof ev.seq === 'number' ? ev.seq : -1;
+            const isProgress =
+              ev.type !== 'snapshot' ||
+              (evSeq >= 0 && lastProgressSeq >= 0 && evSeq > lastProgressSeq);
+            if (isProgress) {
+              attempt = 0;
+            }
+            if (evSeq > lastProgressSeq) {
+              lastProgressSeq = evSeq;
+            }
             if (reconnectingRef.current) {
               setReconnectingState(false);
             }
@@ -754,9 +766,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     effort?: string;
     permission_mode?: string;
   }) => {
-    if (!session) return;
+    let target = session;
+    if (!target) {
+      target = await onCreateSession();
+      if (!target) return;
+    }
     try {
-      const updated = await api.updateSession(session.id, patch);
+      const updated = await api.updateSession(target.id, patch);
       onSessionUpdated(updated);
     } catch {
       // ignore
@@ -975,6 +991,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const workspace = session?.workspace || settings?.default_workspace || '/vol1';
   const extraDirs = session?.extra_dirs || [];
   const model = session?.model ?? settings?.default_model ?? '';
+  const [modelDraft, setModelDraft] = useState(model);
+  useEffect(() => {
+    setModelDraft(model);
+  }, [model, session?.id]);
   const effort = session?.effort ?? settings?.default_effort ?? '';
   const permMode = session?.permission_mode || settings?.default_permission_mode || 'default';
   const idleMinutes = settings?.persistent_idle_minutes ?? 10;
@@ -1025,13 +1045,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div className="flex w-full items-center justify-between gap-2 lg:w-auto lg:justify-end">
             <button
               type="button"
-              onClick={onGoToSettings}
-              title="点击前往设置调整长连接空闲超时时间"
+              onClick={isAdmin ? onGoToSettings : undefined}
+              disabled={!isAdmin}
+              title={isAdmin ? '点击前往设置调整长连接空闲超时时间' : '长连接空闲超时时间'}
               className={`flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition ${
                 idleMinutes > 0 && isWarm
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
                   : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
+              } ${!isAdmin ? 'cursor-default' : ''}`}
             >
               <Zap
                 className={`h-3 w-3 shrink-0 ${
@@ -1061,15 +1082,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => onOpenInTerminal(workspace, session?.conversation_id)}
-              className="flex shrink-0 items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100 sm:px-3 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300 dark:hover:bg-indigo-500/20"
-              title="在内置终端中继续当前工作区或会话"
-            >
-              <Terminal className="h-3.5 w-3.5 shrink-0" />
-              <span>终端继续</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => onOpenInTerminal(workspace, session?.conversation_id)}
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100 sm:px-3 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300 dark:hover:bg-indigo-500/20"
+                title="在内置终端中继续当前工作区或会话"
+              >
+                <Terminal className="h-3.5 w-3.5 shrink-0" />
+                <span>终端继续</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -1085,7 +1108,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <span>尚未检测到登录凭据，请先在「内置 Web 终端」中运行一次 `agy` 完成 OAuth 登录。</span>
             )}
           </div>
-          {!agyStatus.installed ? (
+          {isAdmin && (!agyStatus.installed ? (
             <button
               onClick={onGoToSettings}
               className="rounded-lg bg-amber-200/70 px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
@@ -1099,7 +1122,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               打开终端登录
             </button>
-          )}
+          ))}
         </div>
       )}
 
@@ -1219,9 +1242,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {msg.error && (
                       <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
                         <div className="font-mono whitespace-pre-wrap">{msg.error}</div>
-                        {(msg.error.includes('Authentication required') ||
-                          msg.error.includes('-32000') ||
-                          msg.error.includes('尚未登录')) && (
+                        {isAdmin &&
+                          (msg.error.includes('Authentication required') ||
+                            msg.error.includes('-32000') ||
+                            msg.error.includes('尚未登录')) && (
                           <div className="mt-2.5 flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -1607,9 +1631,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ) : (
                     <input
                       type="text"
-                      value={model}
-                      onChange={(e) => updateMeta({ model: e.target.value })}
-                      placeholder="输入模型 ID（留空使用默认模型）"
+                      value={modelDraft}
+                      onChange={(e) => setModelDraft(e.target.value)}
+                      onBlur={() => {
+                        const trimmed = modelDraft.trim();
+                        if (trimmed !== model) void updateMeta({ model: trimmed });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const trimmed = modelDraft.trim();
+                          if (trimmed !== model) void updateMeta({ model: trimmed });
+                        }
+                      }}
+                      placeholder="输入模型 ID（回车确认，留空使用默认模型）"
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500"
                     />
                   )}

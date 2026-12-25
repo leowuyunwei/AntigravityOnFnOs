@@ -8,12 +8,12 @@ import (
 )
 
 func (s *Server) registerTelegramRoutes() {
-	s.mux.HandleFunc("GET /api/telegram/status", s.requireAuth(s.handleTelegramStatus))
-	s.mux.HandleFunc("PUT /api/telegram/config", s.requireAuth(s.handleTelegramUpdateConfig))
-	s.mux.HandleFunc("POST /api/telegram/bind", s.requireAuth(s.handleTelegramBind))
-	s.mux.HandleFunc("POST /api/telegram/unbind", s.requireAuth(s.handleTelegramUnbind))
-	s.mux.HandleFunc("POST /api/telegram/restart", s.requireAuth(s.handleTelegramRestart))
-	s.mux.HandleFunc("POST /api/telegram/test", s.requireAuth(s.handleTelegramTest))
+	s.mux.HandleFunc("GET /api/telegram/status", s.requireAdmin(s.handleTelegramStatus))
+	s.mux.HandleFunc("PUT /api/telegram/config", s.requireAdmin(s.handleTelegramUpdateConfig))
+	s.mux.HandleFunc("POST /api/telegram/bind", s.requireAdmin(s.handleTelegramBind))
+	s.mux.HandleFunc("POST /api/telegram/unbind", s.requireAdmin(s.handleTelegramUnbind))
+	s.mux.HandleFunc("POST /api/telegram/restart", s.requireAdmin(s.handleTelegramRestart))
+	s.mux.HandleFunc("POST /api/telegram/test", s.requireAdmin(s.handleTelegramTest))
 }
 
 func (s *Server) requireTelegramMgr(w http.ResponseWriter) bool {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/config"
@@ -25,6 +26,10 @@ const (
 
 type Client struct {
 	cfgStore *config.Store
+
+	trMu       sync.Mutex
+	proxyKey   string
+	transport  *http.Transport
 }
 
 func NewClient(cfgStore *config.Store) *Client {
@@ -43,14 +48,30 @@ func (c *Client) httpClient(timeout time.Duration) *http.Client {
 	if proxyStr == "" {
 		proxyStr = strings.TrimSpace(cfg.HTTPProxy)
 	}
-	transport := &http.Transport{}
-	if proxyStr != "" {
-		if parsed, err := url.Parse(proxyStr); err == nil {
-			transport.Proxy = http.ProxyURL(parsed)
+
+	c.trMu.Lock()
+	if c.transport == nil || c.proxyKey != proxyStr {
+		old := c.transport
+		tr := &http.Transport{
+			MaxIdleConns:    10,
+			IdleConnTimeout: 60 * time.Second,
+		}
+		if proxyStr != "" {
+			if parsed, err := url.Parse(proxyStr); err == nil {
+				tr.Proxy = http.ProxyURL(parsed)
+			}
+		}
+		c.proxyKey = proxyStr
+		c.transport = tr
+		if old != nil {
+			go old.CloseIdleConnections()
 		}
 	}
+	tr := c.transport
+	c.trMu.Unlock()
+
 	return &http.Client{
-		Transport: transport,
+		Transport: tr,
 		Timeout:   timeout,
 	}
 }

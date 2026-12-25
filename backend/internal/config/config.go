@@ -174,8 +174,13 @@ func (s *Store) Public() PublicConfig {
 func (s *Store) Update(fn func(*Config)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fn(&s.cfg)
-	return s.saveLocked()
+	next := s.cfg
+	fn(&next)
+	if err := s.saveConfigLocked(next); err != nil {
+		return err
+	}
+	s.cfg = next
+	return nil
 }
 
 func (s *Store) load() error {
@@ -197,8 +202,8 @@ func (s *Store) load() error {
 	return nil
 }
 
-func (s *Store) saveLocked() error {
-	data, err := json.MarshalIndent(s.cfg, "", "  ")
+func (s *Store) saveConfigLocked(cfg Config) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}

@@ -58,7 +58,15 @@ func (b *bridge) uploadsBaseDir() string {
 }
 
 func (b *bridge) checkAccess(cfg BotConfig, msg *Message) (bool, string) {
-	isPrivate := msg.Chat.Type == "private"
+	var userID int64
+	if msg.From != nil {
+		userID = msg.From.ID
+	}
+	return b.checkUserAccess(cfg, msg.Chat.Type, msg.Chat.ID, userID)
+}
+
+func (b *bridge) checkUserAccess(cfg BotConfig, chatType string, chatIDNum, userIDNum int64) (bool, string) {
+	isPrivate := chatType == "private"
 	if isPrivate && !cfg.AllowPrivate {
 		return false, "当前已关闭私聊接入。"
 	}
@@ -69,10 +77,10 @@ func (b *bridge) checkAccess(cfg BotConfig, msg *Message) (bool, string) {
 		return true, ""
 	}
 	senderID := ""
-	if msg.From != nil {
-		senderID = strconv.FormatInt(msg.From.ID, 10)
+	if userIDNum != 0 {
+		senderID = strconv.FormatInt(userIDNum, 10)
 	}
-	chatID := strconv.FormatInt(msg.Chat.ID, 10)
+	chatID := strconv.FormatInt(chatIDNum, 10)
 
 	if cfg.OwnerUserID != "" && senderID == cfg.OwnerUserID {
 		return true, ""
@@ -139,42 +147,102 @@ func (b *bridge) handleCallbackQuery(ctx context.Context, cq *CallbackQuery) {
 		return
 	}
 
+	if allowed, _ := b.checkUserAccess(cfg, cq.Message.Chat.Type, cq.Message.Chat.ID, cq.From.ID); !allowed {
+		b.mgr.appendLog("[telegram] 拦截未授权审批回调 (chat=%d user=%d)", cq.Message.Chat.ID, cq.From.ID)
+		_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "您无权操作该审批")
+		return
+	}
+
 	convKey := fmt.Sprintf("tg:%d", cq.Message.Chat.ID)
 	b.mu.Lock()
 	ap := b.approvals[convKey]
 	b.mu.Unlock()
 
-	if ap == nil {
+	if ap == nil || (ap.MessageID > 0 && cq.Message.MessageID != ap.MessageID) {
 		_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "该审批请求已过期或已处理")
 		return
 	}
 
 	data := strings.TrimSpace(cq.Data)
-	if data == "perm:reject" {
-		_ = b.mgr.agyMgr.ResolvePermission(ap.SessionID, ap.RequestID, agy.PermissionDecision{Cancelled: true})
+	reqID, action, optIdx, ok := parseApprovalCallback(data)
+	if !ok {
+		_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "无效的审批选项")
+		return
+	}
+	if reqID != "" && reqID != ap.RequestID {
+		_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "该审批请求已过期或已处理")
+		return
+	}
+
+	if action == "reject" {
 		b.mu.Lock()
+		cur := b.approvals[convKey]
+		if cur == nil || cur.RequestID != ap.RequestID {
+			b.mu.Unlock()
+			_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "该审批请求已过期或已处理")
+			return
+		}
 		delete(b.approvals, convKey)
 		b.mu.Unlock()
+		if err := b.mgr.agyMgr.ResolvePermission(ap.SessionID, ap.RequestID, agy.PermissionDecision{Cancelled: true}); err != nil {
+			_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "审批已过期或已在其他端处理")
+			return
+		}
 		_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "已拒绝")
 		_ = b.mgr.client.EditMessageReplyMarkup(ctx, cfg.BotToken, ap.ChatID, ap.MessageID, nil)
 		b.sendReply(ctx, cfg, ap.ChatID, ap.MessageID, "已拒绝该操作请求。")
 		return
 	}
 
-	if strings.HasPrefix(data, "perm:opt:") {
-		idxStr := strings.TrimPrefix(data, "perm:opt:")
-		if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(ap.Options) {
-			chosen := ap.Options[idx]
-			_ = b.mgr.agyMgr.ResolvePermission(ap.SessionID, ap.RequestID, agy.PermissionDecision{OptionID: chosen.OptionID})
-			b.mu.Lock()
-			delete(b.approvals, convKey)
+	if action == "opt" && optIdx >= 0 && optIdx < len(ap.Options) {
+		chosen := ap.Options[optIdx]
+		b.mu.Lock()
+		cur := b.approvals[convKey]
+		if cur == nil || cur.RequestID != ap.RequestID {
 			b.mu.Unlock()
-			_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "已确认："+chosen.Name)
-			_ = b.mgr.client.EditMessageReplyMarkup(ctx, cfg.BotToken, ap.ChatID, ap.MessageID, nil)
+			_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "该审批请求已过期或已处理")
 			return
 		}
+		delete(b.approvals, convKey)
+		b.mu.Unlock()
+		if err := b.mgr.agyMgr.ResolvePermission(ap.SessionID, ap.RequestID, agy.PermissionDecision{OptionID: chosen.OptionID}); err != nil {
+			_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "审批已过期或已在其他端处理")
+			return
+		}
+		_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "已确认："+chosen.Name)
+		_ = b.mgr.client.EditMessageReplyMarkup(ctx, cfg.BotToken, ap.ChatID, ap.MessageID, nil)
+		return
 	}
 	_ = b.mgr.client.AnswerCallbackQuery(ctx, cfg.BotToken, cq.ID, "无效的审批选项")
+}
+
+func parseApprovalCallback(data string) (reqID, action string, optIdx int, ok bool) {
+	if data == "perm:reject" {
+		return "", "reject", -1, true
+	}
+	if strings.HasPrefix(data, "perm:opt:") {
+		idx, err := strconv.Atoi(strings.TrimPrefix(data, "perm:opt:"))
+		if err != nil {
+			return "", "", -1, false
+		}
+		return "", "opt", idx, true
+	}
+	if !strings.HasPrefix(data, "perm:") {
+		return "", "", -1, false
+	}
+	rest := strings.TrimPrefix(data, "perm:")
+	if strings.HasSuffix(rest, ":reject") {
+		return strings.TrimSuffix(rest, ":reject"), "reject", -1, true
+	}
+	parts := strings.SplitN(rest, ":opt:", 2)
+	if len(parts) == 2 && parts[0] != "" {
+		idx, err := strconv.Atoi(parts[1])
+		if err != nil {
+			return "", "", -1, false
+		}
+		return parts[0], "opt", idx, true
+	}
+	return "", "", -1, false
 }
 
 func (b *bridge) handleMessage(ctx context.Context, msg *Message) {
@@ -383,11 +451,11 @@ func (b *bridge) handlePermissionPrompt(
 			label = opt.OptionID
 		}
 		rows = append(rows, []InlineKeyboardButton{
-			{Text: label, CallbackData: fmt.Sprintf("perm:opt:%d", i)},
+			{Text: label, CallbackData: fmt.Sprintf("perm:%s:opt:%d", req.RequestID, i)},
 		})
 	}
 	rows = append(rows, []InlineKeyboardButton{
-		{Text: "拒绝 / 取消", CallbackData: "perm:reject"},
+		{Text: "拒绝 / 取消", CallbackData: fmt.Sprintf("perm:%s:reject", req.RequestID)},
 	})
 
 	var sb strings.Builder
@@ -405,29 +473,38 @@ func (b *bridge) handlePermissionPrompt(
 		sb.WriteString(inputPreview)
 	}
 
-	sent, err := b.mgr.client.SendMessage(ctx, cfg.BotToken, chatID, replyTo, sb.String(), &InlineKeyboardMarkup{
-		InlineKeyboard: rows,
-	})
-	if err != nil {
-		b.mgr.appendLog("[telegram] 发送权限审批卡片失败: %v", err)
-		return
-	}
-	var msgID int64
-	if sent != nil {
-		msgID = sent.MessageID
-	}
-
+	// Pre-register before sending to avoid racing with fast button clicks.
 	b.mu.Lock()
 	b.approvals[convKey] = &pendingApproval{
 		SessionID: req.SessionID,
 		RequestID: req.RequestID,
 		ChatID:    chatID,
-		MessageID: msgID,
 		Title:     req.Title,
-		Options:   req.Options,
+		Options:   append([]agy.PermissionOption(nil), req.Options...),
 		CreatedAt: time.Now(),
 	}
 	b.mu.Unlock()
+
+	sent, err := b.mgr.client.SendMessage(ctx, cfg.BotToken, chatID, replyTo, sb.String(), &InlineKeyboardMarkup{
+		InlineKeyboard: rows,
+	})
+	if err != nil {
+		b.mgr.appendLog("[telegram] 发送权限审批卡片失败: %v", err)
+		b.mu.Lock()
+		if cur, ok := b.approvals[convKey]; ok && cur != nil && cur.RequestID == req.RequestID {
+			delete(b.approvals, convKey)
+		}
+		b.mu.Unlock()
+		_ = b.mgr.agyMgr.ResolvePermission(req.SessionID, req.RequestID, agy.PermissionDecision{Cancelled: true})
+		return
+	}
+	if sent != nil {
+		b.mu.Lock()
+		if cur, ok := b.approvals[convKey]; ok && cur != nil && cur.RequestID == req.RequestID {
+			cur.MessageID = sent.MessageID
+		}
+		b.mu.Unlock()
+	}
 }
 
 func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey string, msg *Message, text string) {
@@ -464,6 +541,13 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey 
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "当前没有运行中的任务。")
 		}
 	case "/new":
+		b.mu.Lock()
+		_, busy := b.turns[convKey]
+		b.mu.Unlock()
+		if busy {
+			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "当前会话正在执行任务，请先发送 /stop 停止后再开启新会话。")
+			return
+		}
 		b.mgr.setConversationSession(convKey, "")
 		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "已重置会话，下一条消息将开启新对话。")
 	case "/status":
@@ -500,8 +584,16 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey 
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "用法：/mode default | accept-edits | plan | bypass")
 			return
 		}
-		if arg == "bypass" && !b.mgr.cfgStore.Get().AllowDangerousSkip {
-			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "当前未开启「允许跳过权限确认」，请在飞牛 NAS 设置中心开启。")
+		mode := strings.ToLower(strings.TrimSpace(arg))
+		switch mode {
+		case "default", "accept-edits", "plan":
+		case "bypass":
+			if !b.mgr.cfgStore.Get().AllowDangerousSkip {
+				b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "当前未开启「允许跳过权限确认」，请在飞牛 NAS 设置中心开启。")
+				return
+			}
+		default:
+			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "无效的权限模式，可选：default | accept-edits | plan | bypass")
 			return
 		}
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)
@@ -509,20 +601,27 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey 
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "更新失败："+err.Error())
 			return
 		}
-		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.PermissionMode = arg })
-		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "权限模式已切换为："+arg)
+		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.PermissionMode = mode })
+		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "权限模式已切换为："+mode)
 	case "/workspace":
 		if arg == "" {
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "用法：/workspace /vol1/your-dir")
 			return
 		}
+		target := filepath.Clean(arg)
+		st, statErr := os.Stat(target)
+		if statErr != nil || !st.IsDir() {
+			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "目录不存在或无权限访问："+target)
+			return
+		}
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)
 		if err != nil {
 			b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "更新失败："+err.Error())
 			return
 		}
-		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.Workspace = arg })
-		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "工作区已切换为："+arg)
+		_, _ = b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) { cur.Workspace = target })
+		b.mgr.agyMgr.CloseSession(sess.ID)
+		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "工作区已切换为："+target)
 	default:
 		b.sendReply(ctx, cfg, msg.Chat.ID, msg.MessageID, "未知命令："+cmd+"，发送 /help 查看可用命令。")
 	}
@@ -615,7 +714,7 @@ func (b *bridge) downloadAttachments(ctx context.Context, token, sessionID strin
 				name = "telegram-file"
 			}
 			id := "tgatt-" + randomHex(6)
-			safeName := safeFileSegRe.ReplaceAllString(name, "_")
+			safeName := sanitizeAttachmentName(name, 58)
 			fullPath := filepath.Join(dir, id+"_"+safeName)
 			if err := os.WriteFile(fullPath, data, 0o640); err == nil {
 				mimeType := msg.Document.MimeType
@@ -636,6 +735,28 @@ func (b *bridge) downloadAttachments(ctx context.Context, token, sessionID strin
 	}
 
 	return out
+}
+
+func sanitizeAttachmentName(s string, maxLen int) string {
+	s = strings.TrimSpace(filepath.Base(s))
+	s = safeFileSegRe.ReplaceAllString(s, "_")
+	s = strings.Trim(s, "._")
+	if s == "" {
+		return "file"
+	}
+	if maxLen > 0 && len(s) > maxLen {
+		ext := filepath.Ext(s)
+		if len(ext) > 0 && len(ext) <= 16 && len(ext) < maxLen {
+			s = s[:maxLen-len(ext)] + ext
+		} else {
+			s = s[:maxLen]
+		}
+		s = strings.Trim(s, "._")
+		if s == "" {
+			return "file"
+		}
+	}
+	return s
 }
 
 func nonEmpty(a, b string) string {
