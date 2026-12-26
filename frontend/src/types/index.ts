@@ -2,6 +2,7 @@ export type ActiveTab = 'chat' | 'terminal' | 'settings';
 export type ThemeMode = 'light' | 'dark';
 
 export type PermissionMode = 'default' | 'accept-edits' | 'plan' | 'bypass';
+export type UserMode = 'expert' | 'novice';
 
 export interface CurrentUser {
   id: string;
@@ -79,6 +80,8 @@ export interface AppSettings {
   auth_disabled: boolean;
   remote_control_enabled: boolean;
   user_workspaces?: Record<string, string>;
+  user_modes?: Record<string, UserMode>;
+  user_mode?: UserMode;
   workspace_scoped?: boolean;
   workspace_root_name?: string;
   password_set: boolean;

@@ -24,10 +24,12 @@ import {
   RotateCcw,
   Sparkles,
   AlertTriangle,
+  Briefcase,
   Shield,
   Check,
   CheckCircle2,
   Loader2,
+  MessageCircle,
   Paperclip,
   FileText,
   Zap,
@@ -52,7 +54,12 @@ import { DirPickerModal } from './DirPickerModal';
 import { ModelEffortMenu } from './ModelEffortMenu';
 import { ScopedWorkspaceModal } from './ScopedWorkspaceModal';
 import { copyToClipboard, extractLocalFilePath, openPathInFnOS } from '../utils/fnosBridge';
-import { resolveSelectionDisplay } from '../utils/modelCatalog';
+import {
+  detectNovicePreset,
+  resolveNovicePresets,
+  resolveSelectionDisplay,
+  type NovicePresetId,
+} from '../utils/modelCatalog';
 import {
   formatGroupTooltip,
   getQuotaTone,
@@ -287,7 +294,10 @@ interface ChatViewProps {
   onRefreshUsage?: () => void;
   onRefreshStatus: () => void;
   onSessionUpdated: (sess: ChatSession) => void;
-  onCreateSession: (opts?: { workspaceFolder?: string }) => Promise<ChatSession | null>;
+  onCreateSession: (opts?: {
+    workspaceFolder?: string;
+    novicePreset?: NovicePresetId;
+  }) => Promise<ChatSession | null>;
   onRenameSession?: (id: string, title: string) => Promise<void>;
   onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
   onPinSession?: (id: string, pinned: boolean) => Promise<void>;
@@ -463,6 +473,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [inlineNewName, setInlineNewName] = useState('');
   const [inlineCreating, setInlineCreating] = useState(false);
   const [pendingFolder, setPendingFolder] = useState<string | null>(null);
+  const [pendingNovicePreset, setPendingNovicePreset] = useState<NovicePresetId>('chat');
 
   // Attachments state
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
@@ -870,6 +881,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setHeaderTitleDraft('');
     setScopedPickerOpen(false);
     setPendingFolder(null);
+    if (!session?.id) {
+      setPendingNovicePreset('chat');
+    }
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
     requestAnimationFrame(() => {
@@ -1033,15 +1047,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     []
   );
 
-  // Determine whether slash command popover should be shown
+  const isNovice = settings?.user_mode === 'novice';
+
+  // Determine whether slash command popover should be shown (disabled in novice mode)
   const slashQuery = useMemo(() => {
+    if (isNovice) return null;
     if (/^\/\S*$/.test(input)) {
       return input.toLowerCase();
     }
     return null;
-  }, [input]);
+  }, [input, isNovice]);
 
-  const slashOpen = slashManualOpen || (slashQuery !== null && !slashDismissed);
+  const slashOpen = !isNovice && (slashManualOpen || (slashQuery !== null && !slashDismissed));
 
   useEffect(() => {
     if (!slashOpen) return;
@@ -1184,9 +1201,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     let active = session;
     if (!active) {
-      active = await onCreateSession(
-        isScoped ? { workspaceFolder: pendingFolder ?? '' } : undefined
-      );
+      active = await onCreateSession({
+        ...(isScoped ? { workspaceFolder: pendingFolder ?? '' } : {}),
+        ...(isNovice ? { novicePreset: pendingNovicePreset } : {}),
+      });
       if (!active) return;
     }
 
@@ -1242,6 +1260,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     let receivedAnyEvent = false;
     let shouldFinalize = true;
 
+    const sendModel = isNovice
+      ? active.model || novicePresets[pendingNovicePreset].model
+      : active.model;
+    const sendEffort = isNovice
+      ? active.model
+        ? active.effort
+        : novicePresets[pendingNovicePreset].effort
+      : active.effort;
+    const sendPermMode = isNovice ? 'default' : active.permission_mode;
+
     try {
       await streamSessionChat(
         active.id,
@@ -1253,9 +1281,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 workspace: active.workspace,
                 extra_dirs: active.extra_dirs,
               }),
-          model: active.model,
-          effort: active.effort,
-          permission_mode: active.permission_mode,
+          model: sendModel,
+          effort: sendEffort,
+          permission_mode: sendPermMode,
           attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
         },
         (ev) => {
@@ -1498,6 +1526,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [model, effort, models]
   );
 
+  const novicePresets = useMemo(() => resolveNovicePresets(models), [models]);
+
+  const activeNovicePreset = useMemo<NovicePresetId | null>(() => {
+    if (!isNovice) return null;
+    if (!session || !session.model) return pendingNovicePreset;
+    return detectNovicePreset(session.model, session.effort || '', models);
+  }, [isNovice, session, pendingNovicePreset, models]);
+
+  const noviceChatQuotaGroup = useMemo(
+    () =>
+      isNovice && novicePresets.chat.model
+        ? matchQuotaGroupForModel(novicePresets.chat.model, models, usage)
+        : null,
+    [isNovice, novicePresets.chat.model, models, usage]
+  );
+  const noviceWorkQuotaGroup = useMemo(
+    () =>
+      isNovice && novicePresets.work.model
+        ? matchQuotaGroupForModel(novicePresets.work.model, models, usage)
+        : null,
+    [isNovice, novicePresets.work.model, models, usage]
+  );
+  const noviceActiveTightBucket = useMemo(() => {
+    if (!isNovice) return null;
+    const grp =
+      activeNovicePreset === 'work' ? noviceWorkQuotaGroup : noviceChatQuotaGroup;
+    return grp ? pickTightestBucket(grp) : null;
+  }, [isNovice, activeNovicePreset, noviceChatQuotaGroup, noviceWorkQuotaGroup]);
+
+  const handleSelectNovicePreset = async (preset: NovicePresetId) => {
+    setPendingNovicePreset(preset);
+    if (!session) return;
+    const target = novicePresets[preset];
+    await updateMeta({
+      model: target.model,
+      effort: target.effort,
+      permission_mode: 'default',
+    });
+  };
+
   const selectedQuotaGroup = useMemo(
     () => matchQuotaGroupForModel(model, models, usage),
     [model, models, usage]
@@ -1579,47 +1647,49 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           {/* Right actions: connection status & open in terminal */}
-          <div className="flex w-full items-center justify-between gap-2 lg:w-auto lg:justify-end">
-            <button
-              type="button"
-              onClick={isAdmin ? onGoToSettings : undefined}
-              disabled={!isAdmin}
-              title={isAdmin ? '点击前往设置调整长连接空闲超时时间' : '长连接空闲超时时间'}
-              className={`flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition ${
-                idleMinutes > 0 && isWarm
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
-                  : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400 dark:hover:text-slate-200'
-              } ${!isAdmin ? 'cursor-default' : ''}`}
-            >
-              <Zap
-                className={`h-3 w-3 shrink-0 ${
+          <div className="flex w-full items-center justify-end gap-2 lg:w-auto">
+            {!isNovice && (
+              <button
+                type="button"
+                onClick={isAdmin ? onGoToSettings : undefined}
+                disabled={!isAdmin}
+                title={isAdmin ? '点击前往设置调整长连接空闲超时时间' : '长连接空闲超时时间'}
+                className={`mr-auto flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition lg:mr-0 ${
                   idleMinutes > 0 && isWarm
-                    ? 'text-emerald-500 dark:text-emerald-400'
-                    : 'text-slate-400'
-                }`}
-              />
-              {idleMinutes > 0 ? (
-                isWarm ? (
-                  <>
-                    <span className="hidden truncate sm:inline">
-                      长连接就绪 · {idleMinutes}m 空闲释放
-                    </span>
-                    <span className="truncate sm:hidden">长连接就绪 · {idleMinutes}m</span>
-                  </>
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400 dark:hover:text-slate-200'
+                } ${!isAdmin ? 'cursor-default' : ''}`}
+              >
+                <Zap
+                  className={`h-3 w-3 shrink-0 ${
+                    idleMinutes > 0 && isWarm
+                      ? 'text-emerald-500 dark:text-emerald-400'
+                      : 'text-slate-400'
+                  }`}
+                />
+                {idleMinutes > 0 ? (
+                  isWarm ? (
+                    <>
+                      <span className="hidden truncate sm:inline">
+                        长连接就绪 · {idleMinutes}m 空闲释放
+                      </span>
+                      <span className="truncate sm:hidden">长连接就绪 · {idleMinutes}m</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="hidden truncate sm:inline">
+                        长连接按需启动 · {idleMinutes}m 超时
+                      </span>
+                      <span className="truncate sm:hidden">长连接 · {idleMinutes}m</span>
+                    </>
+                  )
                 ) : (
-                  <>
-                    <span className="hidden truncate sm:inline">
-                      长连接按需启动 · {idleMinutes}m 超时
-                    </span>
-                    <span className="truncate sm:hidden">长连接 · {idleMinutes}m</span>
-                  </>
-                )
-              ) : (
-                <span className="truncate">单次执行模式</span>
-              )}
-            </button>
+                  <span className="truncate">单次执行模式</span>
+                )}
+              </button>
+            )}
 
-            {messages.length > 0 && (
+            {!isNovice && messages.length > 0 && (
               <span
                 title={`累计输入 ${sessionTokenStats.inputTok} · 输出 ${sessionTokenStats.outputTok} · 总计 ${sessionTokenStats.totalTok} tokens`}
                 className="hidden shrink-0 items-center rounded-full border border-slate-200/90 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-500 tabular-nums md:inline-flex dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400"
@@ -1754,9 +1824,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 开始与 Antigravity 对话
               </h2>
               <p className="mt-1.5 max-w-md text-xs text-slate-500 dark:text-slate-400">
-                {isScoped
-                  ? '选择或新建一个文件夹，告诉我你想做什么即可开始'
-                  : '直接提问、分析代码、处理 NAS 文件或输入 / 呼出快捷命令'}
+                {isNovice
+                  ? isScoped
+                    ? '先选一个文件夹，日常聊天用 Chat，处理复杂任务切到 Work'
+                    : '日常聊天用 Chat 更快更省额度，整理文档或复杂任务切到 Work'
+                  : isScoped
+                    ? '选择或新建一个文件夹，告诉我你想做什么即可开始'
+                    : '直接提问、分析代码、处理 NAS 文件或输入 / 呼出快捷命令'}
               </p>
 
               {isScoped && (
@@ -2104,12 +2178,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     )}
 
-                    {(msg.usage || (!isStreamingMsg && (msg.content || msg.error))) && (
+                    {((!isNovice && msg.usage) || (!isStreamingMsg && (msg.content || msg.error))) && (
                       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 pt-2 text-[11px] text-slate-400 dark:border-slate-800/80 dark:text-slate-500">
                         {!isStreamingMsg && msg.created_at && (
                           <span className="tabular-nums">{formatMsgTime(msg.created_at)}</span>
                         )}
-                        {msg.usage && (
+                        {!isNovice && msg.usage && (
                           <>
                             <span>输入: {msg.usage.input_tokens ?? 0}</span>
                             <span>输出: {msg.usage.output_tokens ?? 0}</span>
@@ -2462,8 +2536,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {/* Unified [+] Menu Popover (File Upload / Slash Command) */}
-            {openMenu === 'plus' && (
+            {/* Unified [+] Menu Popover (File Upload / Slash Command) — expert mode only */}
+            {!isNovice && openMenu === 'plus' && (
               <div className="ui-pop-in absolute bottom-full left-0 z-30 mb-2 w-56 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
                 <button
                   type="button"
@@ -2507,25 +2581,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {/* Two-level Model -> Thinking Effort Cascading Menu */}
-            <ModelEffortMenu
-              open={openMenu === 'model'}
-              placement="top"
-              model={model}
-              effort={effort}
-              models={models}
-              usage={usage}
-              usageLoading={usageLoading}
-              onSelect={(nextModel, nextEffort) => {
-                void updateMeta({ model: nextModel, effort: nextEffort });
-              }}
-              onClose={() => setOpenMenu(null)}
-              onRefreshModels={onRefreshModels}
-              onRefreshUsage={onRefreshUsage}
-            />
+            {/* Two-level Model -> Thinking Effort Cascading Menu — expert mode only */}
+            {!isNovice && (
+              <ModelEffortMenu
+                open={openMenu === 'model'}
+                placement="top"
+                model={model}
+                effort={effort}
+                models={models}
+                usage={usage}
+                usageLoading={usageLoading}
+                onSelect={(nextModel, nextEffort) => {
+                  void updateMeta({ model: nextModel, effort: nextEffort });
+                }}
+                onClose={() => setOpenMenu(null)}
+                onRefreshModels={onRefreshModels}
+                onRefreshUsage={onRefreshUsage}
+              />
+            )}
 
-            {/* Permission Mode Popover (full-width on mobile, right-aligned w-64 on sm+) */}
-            {openMenu === 'perm' && (
+            {/* Permission Mode Popover (full-width on mobile, right-aligned w-64 on sm+) — expert mode only */}
+            {!isNovice && openMenu === 'perm' && (
               <div className="ui-pop-in absolute right-0 bottom-full left-0 z-30 mb-2 space-y-0.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl sm:left-auto sm:w-64 dark:border-slate-700 dark:bg-slate-900">
                 {visiblePermissionOptions.map((opt) => {
                   const active = permMode === opt.value;
@@ -2675,103 +2751,188 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   handleSend();
                 }
               }}
-              placeholder="描述任务或提出问题，输入 / 选择命令，支持粘贴或拖拽图片/文件..."
+              placeholder={
+                isNovice
+                  ? '输入你想说的话，支持拖拽或粘贴图片和文件...'
+                  : '描述任务或提出问题，输入 / 选择命令，支持粘贴或拖拽图片/文件...'
+              }
               className="max-h-40 min-h-[44px] w-full resize-none overflow-hidden bg-transparent px-1.5 py-1.5 text-base text-slate-900 placeholder-slate-400 focus:outline-none sm:text-sm dark:text-white dark:placeholder-slate-500"
             />
 
             {/* Bottom action bar inside composer */}
             <div className="mt-1.5 flex items-center justify-between gap-1.5 pt-1 sm:gap-2">
-              {/* Left: [+] + [Model · Effort pill] */}
+              {/* Left: novice => [Upload] + [Chat | Work]; expert => [+] + [Model · Effort pill] */}
               <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-                <button
-                  type="button"
-                  disabled={streaming}
-                  onClick={() => {
-                    setSlashManualOpen(false);
-                    setOpenMenu((prev) => (prev === 'plus' ? null : 'plus'));
-                  }}
-                  title="上传文件或快捷命令"
-                  aria-label="上传文件或快捷命令"
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition disabled:opacity-40 ${
-                    openMenu === 'plus'
-                      ? 'border-indigo-400 bg-indigo-50 text-indigo-600 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-300'
-                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-600 dark:border-slate-700/80 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white'
-                  }`}
-                >
-                  <Plus
-                    className={`h-4 w-4 transition-transform duration-150 ${
-                      openMenu === 'plus' ? 'rotate-45' : ''
-                    }`}
-                  />
-                </button>
+                {isNovice ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={streaming}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="上传图片或文件 (≤20MB)"
+                      aria-label="上传图片或文件"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-600 disabled:opacity-40 dark:border-slate-700/80 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                    >
+                      <Paperclip className="h-4 w-4" />
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSlashManualOpen(false);
-                      setOpenMenu((prev) => (prev === 'model' ? null : 'model'));
-                    }}
-                    title={
-                      selectedQuotaGroup
-                        ? `${selectionDisplay.fullTitle}\n${formatGroupTooltip(selectedQuotaGroup)}`
-                        : selectionDisplay.fullTitle
-                    }
-                    className={`flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full border px-2.5 text-xs transition sm:gap-1.5 sm:px-3 ${
-                      openMenu === 'model'
-                        ? 'border-indigo-400 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
-                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700/80 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-600'
-                    }`}
-                  >
-                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
-                    <span className="min-w-0 truncate font-medium">
-                      {selectionDisplay.modelName}
-                    </span>
-                    {selectionDisplay.effortBadge && (
-                      <span className="shrink-0 rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-                        {selectionDisplay.effortBadge}
-                      </span>
-                    )}
-                    {selectedTightBucket && selectedTightBucket.remaining_percent < 20 && (
-                      <span
-                        className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                          getQuotaTone(selectedTightBucket.remaining_percent).badge
+                    <div
+                      role="radiogroup"
+                      aria-label="选择模式"
+                      className="inline-flex h-8 shrink-0 items-center rounded-full border border-slate-200 bg-slate-100/90 p-0.5 text-xs dark:border-slate-700/80 dark:bg-slate-950"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={activeNovicePreset === 'chat'}
+                        onClick={() => void handleSelectNovicePreset('chat')}
+                        title={[
+                          `Chat 对话 · ${novicePresets.chat.resolvedLabel}`,
+                          '响应更快、更省额度，适合日常问答与轻松聊天',
+                          noviceChatQuotaGroup ? formatGroupTooltip(noviceChatQuotaGroup) : '',
+                        ]
+                          .filter(Boolean)
+                          .join('\n')}
+                        className={`flex h-7 items-center gap-1 rounded-full px-2.5 font-medium transition sm:px-3 ${
+                          activeNovicePreset === 'chat'
+                            ? 'bg-white text-indigo-700 shadow-xs dark:bg-slate-800 dark:text-indigo-300'
+                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                         }`}
                       >
-                        {selectedTightBucket.remaining_percent}%
+                        <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>Chat</span>
+                        <span className="hidden sm:inline">对话</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={activeNovicePreset === 'work'}
+                        onClick={() => void handleSelectNovicePreset('work')}
+                        title={[
+                          `Work 工作 · ${novicePresets.work.resolvedLabel}`,
+                          '先规划再执行，适合整理资料与复杂任务',
+                          noviceWorkQuotaGroup ? formatGroupTooltip(noviceWorkQuotaGroup) : '',
+                        ]
+                          .filter(Boolean)
+                          .join('\n')}
+                        className={`flex h-7 items-center gap-1 rounded-full px-2.5 font-medium transition sm:px-3 ${
+                          activeNovicePreset === 'work'
+                            ? 'bg-indigo-600 text-white shadow-xs dark:bg-indigo-500'
+                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        <Briefcase className="h-3.5 w-3.5 shrink-0" />
+                        <span>Work</span>
+                        <span className="hidden sm:inline">工作</span>
+                      </button>
+                    </div>
+
+                    {noviceActiveTightBucket && noviceActiveTightBucket.remaining_percent < 20 && (
+                      <span
+                        title="当前模式可用额度偏低"
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                          getQuotaTone(noviceActiveTightBucket.remaining_percent).badge
+                        }`}
+                      >
+                        {noviceActiveTightBucket.remaining_percent}%
                       </span>
                     )}
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                  </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={streaming}
+                      onClick={() => {
+                        setSlashManualOpen(false);
+                        setOpenMenu((prev) => (prev === 'plus' ? null : 'plus'));
+                      }}
+                      title="上传文件或快捷命令"
+                      aria-label="上传文件或快捷命令"
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition disabled:opacity-40 ${
+                        openMenu === 'plus'
+                          ? 'border-indigo-400 bg-indigo-50 text-indigo-600 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-300'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-600 dark:border-slate-700/80 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white'
+                      }`}
+                    >
+                      <Plus
+                        className={`h-4 w-4 transition-transform duration-150 ${
+                          openMenu === 'plus' ? 'rotate-45' : ''
+                        }`}
+                      />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSlashManualOpen(false);
+                        setOpenMenu((prev) => (prev === 'model' ? null : 'model'));
+                      }}
+                      title={
+                        selectedQuotaGroup
+                          ? `${selectionDisplay.fullTitle}\n${formatGroupTooltip(selectedQuotaGroup)}`
+                          : selectionDisplay.fullTitle
+                      }
+                      className={`flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full border px-2.5 text-xs transition sm:gap-1.5 sm:px-3 ${
+                        openMenu === 'model'
+                          ? 'border-indigo-400 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700/80 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                      <span className="min-w-0 truncate font-medium">
+                        {selectionDisplay.modelName}
+                      </span>
+                      {selectionDisplay.effortBadge && (
+                        <span className="shrink-0 rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                          {selectionDisplay.effortBadge}
+                        </span>
+                      )}
+                      {selectedTightBucket && selectedTightBucket.remaining_percent < 20 && (
+                        <span
+                          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                            getQuotaTone(selectedTightBucket.remaining_percent).badge
+                          }`}
+                        >
+                          {selectedTightBucket.remaining_percent}%
+                        </span>
+                      )}
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    </button>
+                  </>
+                )}
               </div>
 
-              {/* Right: [Char count] + [Permission selector] + [Circular Send / Stop] */}
+              {/* Right: [Char count] + [Permission selector (expert only)] + [Circular Send / Stop] */}
               <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 {input.length >= 400 && (
                   <span className="hidden rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-500 tabular-nums sm:inline-flex dark:bg-slate-800 dark:text-slate-400">
                     {input.length.toLocaleString()} 字
                   </span>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSlashManualOpen(false);
-                    setOpenMenu((prev) => (prev === 'perm' ? null : 'perm'));
-                  }}
-                  title={`权限模式: ${currentPermMeta.label}`}
-                  className={`flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-xs transition sm:px-2.5 ${
-                    currentPermMeta.danger
-                      ? openMenu === 'perm'
-                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
-                        : 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/10'
-                      : openMenu === 'perm'
-                        ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
-                        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <Shield className="h-3.5 w-3.5 shrink-0" />
-                  <span className="font-medium">{currentPermMeta.shortLabel}</span>
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                </button>
+                {!isNovice && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSlashManualOpen(false);
+                      setOpenMenu((prev) => (prev === 'perm' ? null : 'perm'));
+                    }}
+                    title={`权限模式: ${currentPermMeta.label}`}
+                    className={`flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-xs transition sm:px-2.5 ${
+                      currentPermMeta.danger
+                        ? openMenu === 'perm'
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                          : 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/10'
+                        : openMenu === 'perm'
+                          ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
+                          : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Shield className="h-3.5 w-3.5 shrink-0" />
+                    <span className="font-medium">{currentPermMeta.shortLabel}</span>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                  </button>
+                )}
 
                 {streaming ? (
                   <button
@@ -2806,7 +2967,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           <div className="hidden items-center justify-between px-1 pt-1.5 text-[10px] text-slate-400/90 sm:flex dark:text-slate-500">
             <span>Enter 发送 · Shift+Enter 换行</span>
-            <span>Ctrl/⌘ + / 查看快捷键</span>
+            <span>
+              {isNovice
+                ? 'Chat 适合日常问答 · Work 适合复杂任务'
+                : 'Ctrl/⌘ + / 查看快捷键'}
+            </span>
           </div>
         </div>
       </div>

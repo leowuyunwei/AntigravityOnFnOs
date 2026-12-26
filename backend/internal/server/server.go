@@ -348,12 +348,14 @@ func (s *Server) publicSettingsForRequest(r *http.Request) config.PublicConfig {
 	pub := s.cfgStore.Public()
 	user := s.currentUser(r)
 	rootA := s.userWorkspaceRoot(user)
+	pub.UserMode = s.userMode(user)
 	if rootA != "" {
 		pub.WorkspaceScoped = true
 		pub.WorkspaceRootName = filepath.Base(rootA)
 	}
 	if user.FromGateway && !user.IsAdmin {
 		pub.UserWorkspaces = nil
+		pub.UserModes = nil
 		if rootA != "" {
 			pub.DefaultWorkspace = ""
 		}
@@ -380,6 +382,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		AuthDisabled          *bool              `json:"auth_disabled"`
 		RemoteControlEnabled  *bool              `json:"remote_control_enabled"`
 		UserWorkspaces        *map[string]string `json:"user_workspaces"`
+		UserModes             *map[string]string `json:"user_modes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -403,6 +406,30 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(cleaned) > 0 {
 			cleanedUserWS = cleaned
+		}
+	}
+
+	var cleanedUserModes map[string]string
+	if body.UserModes != nil {
+		cleaned := make(map[string]string, len(*body.UserModes))
+		for k, v := range *body.UserModes {
+			key := strings.TrimSpace(k)
+			if key == "" {
+				continue
+			}
+			mode := strings.ToLower(strings.TrimSpace(v))
+			switch mode {
+			case "", "expert":
+				// Default mode; omit from config.json to keep it tidy.
+			case "novice":
+				cleaned[key] = "novice"
+			default:
+				writeError(w, http.StatusBadRequest, "用户模式仅支持 expert 或 novice")
+				return
+			}
+		}
+		if len(cleaned) > 0 {
+			cleanedUserModes = cleaned
 		}
 	}
 
@@ -466,6 +493,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.UserWorkspaces != nil {
 			c.UserWorkspaces = cleanedUserWS
+		}
+		if body.UserModes != nil {
+			c.UserModes = cleanedUserModes
 		}
 	})
 	if err != nil {
@@ -716,19 +746,27 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	} else if body.Workspace == "" {
 		body.Workspace = cfg.DefaultWorkspace
 	}
-	if body.Model == "" {
-		body.Model = cfg.DefaultModel
-	}
-	if body.Effort == "" {
-		body.Effort = cfg.DefaultEffort
-	}
-	if body.PermissionMode == "" {
-		body.PermissionMode = cfg.DefaultPermissionMode
-	}
-	if mode, ok := normalizePermissionMode(body.PermissionMode, cfg.AllowDangerousSkip); ok {
-		body.PermissionMode = mode
-	} else {
+	isNovice := s.isNoviceUser(user)
+	if isNovice {
+		if body.Model == "" {
+			body.Model, body.Effort = resolveNoviceChatModel(s.agyMgr.CachedModels())
+		}
 		body.PermissionMode = "default"
+	} else {
+		if body.Model == "" {
+			body.Model = cfg.DefaultModel
+		}
+		if body.Effort == "" {
+			body.Effort = cfg.DefaultEffort
+		}
+		if body.PermissionMode == "" {
+			body.PermissionMode = cfg.DefaultPermissionMode
+		}
+		if mode, ok := normalizePermissionMode(body.PermissionMode, cfg.AllowDangerousSkip); ok {
+			body.PermissionMode = mode
+		} else {
+			body.PermissionMode = "default"
+		}
 	}
 
 	sess, err := s.sessStore.CreateWithOwner(user.ID, user.Username, body.Title, body.Workspace, body.ExtraDirs, body.Model, body.Effort, body.PermissionMode)
@@ -835,7 +873,9 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		if body.Effort != nil {
 			sess.Effort = strings.TrimSpace(*body.Effort)
 		}
-		if body.PermissionMode != nil {
+		if s.isNoviceUser(user) {
+			sess.PermissionMode = "default"
+		} else if body.PermissionMode != nil {
 			if mode, ok := normalizePermissionMode(*body.PermissionMode, s.cfgStore.Get().AllowDangerousSkip); ok {
 				sess.PermissionMode = mode
 			}
@@ -944,8 +984,8 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		Attachments    []session.Attachment `json:"attachments,omitempty"`
 		Workspace      string               `json:"workspace,omitempty"`
 		ExtraDirs      []string             `json:"extra_dirs,omitempty"`
-		Model          string               `json:"model,omitempty"`
-		Effort         string               `json:"effort,omitempty"`
+		Model          *string              `json:"model,omitempty"`
+		Effort         *string              `json:"effort,omitempty"`
 		PermissionMode string               `json:"permission_mode,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -993,6 +1033,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		s.runMgr.Release(id, run)
 	}
 
+	isNovice := s.isNoviceUser(user)
 	// Update session settings if overridden on this turn, auto-unarchive, and auto-title on first message
 	sess, err = s.sessStore.Update(id, func(cur *session.Session) {
 		if cur.Archived {
@@ -1008,13 +1049,20 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		if body.ExtraDirs != nil {
 			cur.ExtraDirs = append([]string(nil), body.ExtraDirs...)
 		}
-		if body.Model != "" {
-			cur.Model = body.Model
+		if body.Model != nil && strings.TrimSpace(*body.Model) != "" {
+			cur.Model = strings.TrimSpace(*body.Model)
+			if body.Effort != nil {
+				cur.Effort = strings.TrimSpace(*body.Effort)
+			}
+		} else if body.Effort != nil && strings.TrimSpace(*body.Effort) != "" {
+			cur.Effort = strings.TrimSpace(*body.Effort)
 		}
-		if body.Effort != "" {
-			cur.Effort = body.Effort
-		}
-		if body.PermissionMode != "" {
+		if isNovice {
+			cur.PermissionMode = "default"
+			if cur.Model == "" {
+				cur.Model, cur.Effort = resolveNoviceChatModel(s.agyMgr.CachedModels())
+			}
+		} else if body.PermissionMode != "" {
 			if mode, ok := normalizePermissionMode(body.PermissionMode, s.cfgStore.Get().AllowDangerousSkip); ok {
 				cur.PermissionMode = mode
 			}

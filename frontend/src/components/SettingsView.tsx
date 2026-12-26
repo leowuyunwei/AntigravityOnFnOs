@@ -35,6 +35,7 @@ import type {
   QQBotStatus,
   RemoteControlStatus,
   TelegramStatus,
+  UserMode,
   WeChatStatus,
 } from '../types';
 import { DirPickerModal } from './DirPickerModal';
@@ -97,6 +98,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     agy_binary_path: '',
     persistent_idle_minutes: 10,
     user_workspaces: {} as Record<string, string>,
+    user_modes: {} as Record<string, UserMode>,
   });
 
   const [nasUsers, setNasUsers] = useState<NASUser[]>([]);
@@ -194,6 +196,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       agy_binary_path: settings.agy_binary_path || '',
       persistent_idle_minutes: settings.persistent_idle_minutes ?? 10,
       user_workspaces: { ...(settings.user_workspaces || {}) },
+      user_modes: { ...(settings.user_modes || {}) },
     });
   }, [settings]);
 
@@ -421,7 +424,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const mergedUsers = useMemo(() => {
     const list: NASUser[] = [...nasUsers];
     const known = new Set(list.map((u) => u.id));
-    for (const key of Object.keys(form.user_workspaces || {})) {
+    const extraKeys = [
+      ...Object.keys(form.user_workspaces || {}),
+      ...Object.keys(form.user_modes || {}),
+    ];
+    for (const key of extraKeys) {
       if (!known.has(key)) {
         const isName = key.startsWith('name:');
         list.push({
@@ -434,7 +441,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     }
     return list;
-  }, [nasUsers, form.user_workspaces]);
+  }, [nasUsers, form.user_workspaces, form.user_modes]);
 
   const setUserWorkspaceValue = (userId: string, value: string) => {
     setForm((prev) => {
@@ -445,6 +452,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         next[userId] = value;
       }
       return { ...prev, user_workspaces: next };
+    });
+  };
+
+  const setUserModeValue = (userId: string, mode: UserMode) => {
+    setForm((prev) => {
+      const next = { ...prev.user_modes };
+      if (mode === 'expert') {
+        delete next[userId];
+      } else {
+        next[userId] = 'novice';
+      }
+      return { ...prev, user_modes: next };
     });
   };
 
@@ -502,13 +521,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     for (const k of curKeys) {
       if ((prevMap[k] || '') !== (curMap[k] || '')) return true;
     }
+    const prevModes = settings.user_modes || {};
+    const curModes = form.user_modes || {};
+    const prevModeKeys = Object.keys(prevModes).filter((k) => prevModes[k] === 'novice');
+    const curModeKeys = Object.keys(curModes).filter((k) => curModes[k] === 'novice');
+    if (prevModeKeys.length !== curModeKeys.length) return true;
+    for (const k of curModeKeys) {
+      if (prevModes[k] !== 'novice') return true;
+    }
     return false;
   }, [form, settings]);
 
   const handleCopyDiagnostics = async () => {
     const lines = [
       '=== Antigravity for fnOS 诊断信息 ===',
-      'App Version: 0.1.39',
+      'App Version: 0.1.40',
       `CLI Installed: ${agyStatus?.installed ? 'yes' : 'no'}`,
       `CLI Version: ${agyStatus?.version || 'unknown'}`,
       `CLI Latest: ${agyStatus?.latest_version || 'unknown'}`,
@@ -1479,17 +1506,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <Users className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    为其他用户指定专属工作区（简化模式）
+                    多用户管理（使用模式与专属工作区）
                   </h3>
                   {(() => {
+                    const noviceCount = Object.values(form.user_modes || {}).filter(
+                      (v) => v === 'novice'
+                    ).length;
                     const configuredUserCount = Object.values(form.user_workspaces || {}).filter(
                       (v) => Boolean(v && v.trim())
                     ).length;
-                    if (configuredUserCount === 0) return null;
                     return (
-                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 tabular-nums dark:bg-indigo-500/15 dark:text-indigo-300">
-                        已配置 {configuredUserCount} 位用户
-                      </span>
+                      <>
+                        {noviceCount > 0 && (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 tabular-nums dark:bg-emerald-500/15 dark:text-emerald-300">
+                            新手模式 {noviceCount} 位
+                          </span>
+                        )}
+                        {configuredUserCount > 0 && (
+                          <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 tabular-nums dark:bg-indigo-500/15 dark:text-indigo-300">
+                            专属工作区 {configuredUserCount} 位
+                          </span>
+                        )}
+                      </>
                     );
                   })()}
                 </div>
@@ -1505,10 +1543,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <p className="mb-4 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                为某位飞牛用户指定文件夹 A 后，该用户在主对话页面新建会话时，只需要在 A
-                里<strong>新建或选择一个子文件夹</strong>作为工作区，不会看到完整 NAS
-                路径或其它层级目录（适合不熟悉文件管理的家人使用）。请同时确保已在飞牛「应用设置 →
-                文件夹权限」中授权对应目录。
+                可为每个飞牛用户分别设置<strong>使用模式</strong>（<strong>高手</strong>保留完整模型与权限菜单；<strong>新手</strong>仅显示「Chat 对话 / Work 工作」一键切换，默认 Chat，固定标准权限并隐藏 `/` 命令等技术项）与<strong>专属文件夹 A</strong>（新建会话只需在 A 中选或建子文件夹，不展示完整 NAS 路径）。
+                <span className="mt-1 block text-[11px] text-slate-400">
+                  提示：Work 模式使用 CLI 当前的 Orchestrator 配置（默认 Neon High 规划 + Helium High 执行）；Chat 模式使用 Gemini Helium (Medium)。请确保已在飞牛「应用设置 → 文件夹权限」中授权对应目录。
+                </span>
               </p>
 
               <div className="space-y-2.5">
@@ -1519,26 +1557,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 ) : (
                   mergedUsers.map((u) => {
                     const assignedPath = form.user_workspaces[u.id] || '';
+                    const userMode: UserMode =
+                      form.user_modes[u.id] === 'novice' ? 'novice' : 'expert';
                     const displayLabel = u.username || (u.uid ? `UID ${u.uid}` : u.id);
                     return (
                       <div
                         key={u.id}
-                        className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-950/50"
+                        className="flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 lg:flex-row lg:items-center dark:border-slate-800 dark:bg-slate-950/50"
                       >
-                        <div className="flex min-w-0 shrink-0 items-center gap-2 sm:w-40">
-                          <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
-                            {displayLabel}
-                          </span>
-                          {u.uid && (
-                            <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-                              UID {u.uid}
+                        <div className="flex flex-wrap items-center justify-between gap-2 lg:w-64 lg:shrink-0 lg:flex-nowrap">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              {displayLabel}
                             </span>
-                          )}
-                          {u.is_current && (
-                            <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-                              当前
-                            </span>
-                          )}
+                            {u.uid && (
+                              <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                                UID {u.uid}
+                              </span>
+                            )}
+                            {u.is_current && (
+                              <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                                当前
+                              </span>
+                            )}
+                          </div>
+
+                          <div
+                            role="radiogroup"
+                            aria-label={`${displayLabel} 的使用模式`}
+                            className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-medium dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={userMode === 'expert'}
+                              onClick={() => setUserModeValue(u.id, 'expert')}
+                              className={`rounded-md px-2 py-0.5 transition ${
+                                userMode === 'expert'
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              高手
+                            </button>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={userMode === 'novice'}
+                              onClick={() => setUserModeValue(u.id, 'novice')}
+                              className={`rounded-md px-2 py-0.5 transition ${
+                                userMode === 'novice'
+                                  ? 'bg-emerald-600 text-white shadow-2xs'
+                                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              新手
+                            </button>
+                          </div>
                         </div>
 
                         <div className="flex min-w-0 flex-1 items-center gap-2">

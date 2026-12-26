@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/agy"
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/fsapi"
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/session"
 )
@@ -117,12 +118,12 @@ func (s *Server) discoverNASUsers(current RequestUser) []NASUser {
 		})
 	}
 
-	// 3. Existing config overrides
+	// 3. Existing config overrides (workspaces + user modes)
 	cfg := s.cfgStore.Get()
-	for key := range cfg.UserWorkspaces {
+	addConfigKey := func(key string) {
 		trimmed := strings.TrimSpace(key)
 		if trimmed == "" {
-			continue
+			return
 		}
 		u := NASUser{ID: trimmed, Source: "config"}
 		if strings.HasPrefix(trimmed, "name:") {
@@ -133,6 +134,12 @@ func (s *Server) discoverNASUsers(current RequestUser) []NASUser {
 			u.Username = trimmed
 		}
 		upsert(u)
+	}
+	for key := range cfg.UserWorkspaces {
+		addConfigKey(key)
+	}
+	for key := range cfg.UserModes {
+		addConfigKey(key)
 	}
 
 	// 4. Current gateway user if not already present
@@ -177,6 +184,57 @@ func (s *Server) userWorkspaceRoot(user RequestUser) string {
 		return ""
 	}
 	return s.cfgStore.Get().WorkspaceRootForUser(user.ID, user.UID, user.Username)
+}
+
+func (s *Server) userMode(user RequestUser) string {
+	if !user.FromGateway {
+		return "expert"
+	}
+	return s.cfgStore.Get().UserModeForUser(user.ID, user.UID, user.Username)
+}
+
+func (s *Server) isNoviceUser(user RequestUser) bool {
+	return s.userMode(user) == "novice"
+}
+
+// resolveNoviceChatModel selects Gemini Helium (Medium) — or Hydrogen (Medium) as fallback —
+// from cached `agy models` entries so new novice sessions land on Chat by default even before
+// the client specifies a model explicitly.
+func resolveNoviceChatModel(models []agy.ModelOption) (model, effort string) {
+	if len(models) == 0 {
+		return "", ""
+	}
+	for _, famKeyword := range []string{"helium", "hydrogen"} {
+		// Prefer native medium variant (e.g. gemini-helium-medium)
+		for _, m := range models {
+			id := strings.ToLower(strings.TrimSpace(m.ID))
+			label := strings.ToLower(strings.TrimSpace(m.Label))
+			if id == "" {
+				continue
+			}
+			if (strings.Contains(id, famKeyword) || strings.Contains(label, famKeyword)) &&
+				(strings.HasSuffix(id, "-medium") || strings.HasSuffix(id, "_medium") || strings.Contains(label, "(medium)")) {
+				return m.ID, ""
+			}
+		}
+		// Fallback to standalone family entry + explicit effort="medium"
+		for _, m := range models {
+			id := strings.ToLower(strings.TrimSpace(m.ID))
+			label := strings.ToLower(strings.TrimSpace(m.Label))
+			if id == "" {
+				continue
+			}
+			if (strings.Contains(id, famKeyword) || strings.Contains(label, famKeyword)) &&
+				!strings.HasSuffix(id, "-minimal") &&
+				!strings.HasSuffix(id, "-low") &&
+				!strings.HasSuffix(id, "-high") &&
+				!strings.HasSuffix(id, "-xhigh") &&
+				!strings.HasSuffix(id, "-max") {
+				return m.ID, "medium"
+			}
+		}
+	}
+	return "", ""
 }
 
 func (s *Server) decorateSessionForUser(user RequestUser, sess *session.Session) *session.Session {

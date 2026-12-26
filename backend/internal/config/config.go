@@ -25,6 +25,7 @@ type Config struct {
 	AuthDisabled          bool              `json:"auth_disabled"`
 	RemoteControlEnabled  bool              `json:"remote_control_enabled"`
 	UserWorkspaces        map[string]string `json:"user_workspaces,omitempty"`
+	UserModes             map[string]string `json:"user_modes,omitempty"` // key -> "novice" | "expert"
 }
 
 // PublicConfig is the sanitized configuration returned to the frontend.
@@ -42,6 +43,8 @@ type PublicConfig struct {
 	AuthDisabled          bool              `json:"auth_disabled"`
 	RemoteControlEnabled  bool              `json:"remote_control_enabled"`
 	UserWorkspaces        map[string]string `json:"user_workspaces,omitempty"`
+	UserModes             map[string]string `json:"user_modes,omitempty"`
+	UserMode              string            `json:"user_mode,omitempty"`
 	WorkspaceScoped       bool              `json:"workspace_scoped,omitempty"`
 	WorkspaceRootName     string            `json:"workspace_root_name,omitempty"`
 	PasswordSet           bool              `json:"password_set"`
@@ -86,6 +89,33 @@ func (c Config) WorkspaceRootForUser(userID, uid, username string) string {
 		}
 	}
 	return ""
+}
+
+// UserModeForUser resolves the admin-assigned UX mode ("novice" or "expert")
+// for a given fnOS user identity, defaulting to "expert" when unset.
+func (c Config) UserModeForUser(userID, uid, username string) string {
+	if len(c.UserModes) == 0 {
+		return "expert"
+	}
+	candidates := make([]string, 0, 4)
+	if v := strings.TrimSpace(uid); v != "" {
+		candidates = append(candidates, v)
+	}
+	if v := strings.TrimSpace(userID); v != "" {
+		candidates = append(candidates, v)
+	}
+	if v := strings.TrimSpace(username); v != "" {
+		candidates = append(candidates, "name:"+v, v)
+	}
+	for _, key := range candidates {
+		if raw, ok := c.UserModes[key]; ok {
+			if strings.EqualFold(strings.TrimSpace(raw), "novice") {
+				return "novice"
+			}
+			return "expert"
+		}
+	}
+	return "expert"
 }
 
 // Paths describes resolved runtime directories for the application.
@@ -188,6 +218,7 @@ func (s *Store) Get() Config {
 	defer s.mu.RUnlock()
 	cfg := s.cfg
 	cfg.UserWorkspaces = cloneStringMap(s.cfg.UserWorkspaces)
+	cfg.UserModes = cloneStringMap(s.cfg.UserModes)
 	return cfg
 }
 
@@ -208,6 +239,7 @@ func (s *Store) Public() PublicConfig {
 		AuthDisabled:          s.cfg.AuthDisabled,
 		RemoteControlEnabled:  s.cfg.RemoteControlEnabled,
 		UserWorkspaces:        cloneStringMap(s.cfg.UserWorkspaces),
+		UserModes:             cloneStringMap(s.cfg.UserModes),
 		PasswordSet:           s.cfg.PasswordHash != "",
 		DataDir:               s.paths.DataDir,
 		HomeDir:               s.paths.HomeDir,
@@ -221,6 +253,7 @@ func (s *Store) Update(fn func(*Config)) error {
 	defer s.mu.Unlock()
 	next := s.cfg
 	next.UserWorkspaces = cloneStringMap(s.cfg.UserWorkspaces)
+	next.UserModes = cloneStringMap(s.cfg.UserModes)
 	fn(&next)
 	if err := s.saveConfigLocked(next); err != nil {
 		return err

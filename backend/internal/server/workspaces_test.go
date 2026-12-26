@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/agy"
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/config"
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/fsapi"
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/session"
@@ -189,5 +190,127 @@ func TestScopedWorkspaceAPIAndEnforcement(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("outside browse expected 403, got %d", resp.StatusCode)
+	}
+}
+
+func TestUserModesAndNoviceEnforcement(t *testing.T) {
+	_, ts, cookie := setupUserTestServer(t, true)
+
+	// Invalid user mode must return 400.
+	resp := doUserReq(t, http.MethodPut, ts.URL+"/api/settings", cookie, "1000", "admin", "true", `{"user_modes":{"1002":"super"}}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid user_modes expected 400, got %d", resp.StatusCode)
+	}
+
+	// Admin sets default_model and assigns 1002 + 1099 to novice, 1003 to expert (omitted from saved map).
+	putBody, _ := json.Marshal(map[string]any{
+		"default_model":           "claude-opus-5-5",
+		"default_permission_mode": "accept-edits",
+		"user_modes": map[string]string{
+			"1002": "novice",
+			"1003": "expert",
+			"1099": "novice",
+		},
+	})
+	resp = doUserReq(t, http.MethodPut, ts.URL+"/api/settings", cookie, "1000", "admin", "true", string(putBody))
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("admin PUT /api/settings expected 200, got %d: %s", resp.StatusCode, string(b))
+	}
+	var adminCfg config.PublicConfig
+	_ = json.NewDecoder(resp.Body).Decode(&adminCfg)
+	_ = resp.Body.Close()
+	if adminCfg.UserModes["1002"] != "novice" || adminCfg.UserModes["1099"] != "novice" {
+		t.Fatalf("expected novice modes saved, got %+v", adminCfg.UserModes)
+	}
+	if _, exists := adminCfg.UserModes["1003"]; exists {
+		t.Fatalf("expected expert mode omitted from saved map, got %+v", adminCfg.UserModes)
+	}
+
+	// Config-only user 1099 from user_modes appears in admin /api/users.
+	resp = doUserReq(t, http.MethodGet, ts.URL+"/api/users", cookie, "1000", "admin", "true", "")
+	usersBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(usersBytes), `"1099"`) {
+		t.Fatalf("expected config-only user 1099 in /api/users, got %d %s", resp.StatusCode, string(usersBytes))
+	}
+
+	// Non-admin novice gets user_mode="novice" and user_modes map hidden.
+	resp = doUserReq(t, http.MethodGet, ts.URL+"/api/settings", cookie, "1002", "family", "false", "")
+	var noviceCfg config.PublicConfig
+	_ = json.NewDecoder(resp.Body).Decode(&noviceCfg)
+	_ = resp.Body.Close()
+	if noviceCfg.UserMode != "novice" || len(noviceCfg.UserModes) != 0 {
+		t.Fatalf("expected novice settings with hidden map, got %+v", noviceCfg)
+	}
+
+	// Non-admin expert gets user_mode="expert".
+	resp = doUserReq(t, http.MethodGet, ts.URL+"/api/settings", cookie, "1003", "poweruser", "false", "")
+	var expertCfg config.PublicConfig
+	_ = json.NewDecoder(resp.Body).Decode(&expertCfg)
+	_ = resp.Body.Close()
+	if expertCfg.UserMode != "expert" || len(expertCfg.UserModes) != 0 {
+		t.Fatalf("expected expert settings with hidden map, got %+v", expertCfg)
+	}
+
+	// Novice session creation clamps permission_mode to default and does not inherit admin default_model.
+	resp = doUserReq(t, http.MethodPost, ts.URL+"/api/sessions", cookie, "1002", "family", "false", `{"title":"新手会话","permission_mode":"accept-edits"}`)
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("novice POST /api/sessions expected 201, got %d: %s", resp.StatusCode, string(b))
+	}
+	var noviceSess session.Session
+	_ = json.NewDecoder(resp.Body).Decode(&noviceSess)
+	_ = resp.Body.Close()
+	if noviceSess.PermissionMode != "default" {
+		t.Fatalf("expected novice permission_mode clamped to default, got %q", noviceSess.PermissionMode)
+	}
+	if noviceSess.Model == "claude-opus-5-5" {
+		t.Fatalf("expected novice session not to inherit admin default_model, got %q", noviceSess.Model)
+	}
+
+	// Novice session PATCH cannot elevate permission_mode away from default.
+	resp = doUserReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+noviceSess.ID, cookie, "1002", "family", "false", `{"permission_mode":"accept-edits"}`)
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("novice PATCH /api/sessions expected 200, got %d: %s", resp.StatusCode, string(b))
+	}
+	var patched session.Session
+	_ = json.NewDecoder(resp.Body).Decode(&patched)
+	_ = resp.Body.Close()
+	if patched.PermissionMode != "default" {
+		t.Fatalf("expected novice PATCH permission_mode kept at default, got %q", patched.PermissionMode)
+	}
+}
+
+func TestResolveNoviceChatModel(t *testing.T) {
+	// Native helium-medium preferred.
+	m, e := resolveNoviceChatModel([]agy.ModelOption{
+		{ID: "gemini-4-neon-high", Label: "Gemini Neon (High)"},
+		{ID: "gemini-helium-low", Label: "Gemini Helium (Low)"},
+		{ID: "gemini-helium-medium", Label: "Gemini Helium (Medium)"},
+	})
+	if m != "gemini-helium-medium" || e != "" {
+		t.Fatalf("expected gemini-helium-medium with empty effort, got %q / %q", m, e)
+	}
+
+	// Standalone helium gets explicit medium effort.
+	m, e = resolveNoviceChatModel([]agy.ModelOption{
+		{ID: "gemini-helium", Label: "Gemini Helium"},
+	})
+	if m != "gemini-helium" || e != "medium" {
+		t.Fatalf("expected gemini-helium / medium, got %q / %q", m, e)
+	}
+
+	// Falls back to hydrogen-medium when helium absent.
+	m, e = resolveNoviceChatModel([]agy.ModelOption{
+		{ID: "gemini-4-hydrogen-medium", Label: "Gemini Hydrogen (Medium)"},
+	})
+	if m != "gemini-4-hydrogen-medium" || e != "" {
+		t.Fatalf("expected gemini-4-hydrogen-medium with empty effort, got %q / %q", m, e)
 	}
 }

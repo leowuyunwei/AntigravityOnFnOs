@@ -278,3 +278,213 @@ export function resolveSelectionDisplay(
     fullTitle: badge ? `${fallbackName} · ${badge}` : fallbackName,
   };
 }
+
+export type NovicePresetId = 'chat' | 'work';
+
+export interface NovicePresetTarget {
+  preset: NovicePresetId;
+  model: string;
+  effort: string;
+  resolvedLabel: string;
+  isExact: boolean;
+}
+
+function pickFamilyEffort(
+  fam: ModelFamily,
+  wanted: 'medium' | 'high'
+): { model: string; effort: string } {
+  if (fam.hasNativeVariants) {
+    const matched = fam.variants.find((v) => {
+      const id = v.modelId.toLowerCase();
+      const label = v.label.toLowerCase();
+      return (
+        id.endsWith(`-${wanted}`) ||
+        id.endsWith(`_${wanted}`) ||
+        label.includes(`(${wanted})`)
+      );
+    });
+    const chosen = matched || fam.variants[0];
+    return { model: chosen ? chosen.modelId : '', effort: '' };
+  }
+  return { model: fam.id, effort: wanted };
+}
+
+function familyProbe(fam: ModelFamily): string {
+  const variantIds = fam.variants.map((v) => v.modelId).join(' ');
+  return `${fam.id} ${fam.displayName} ${fam.subtitle || ''} ${variantIds}`.toLowerCase();
+}
+
+/**
+ * Resolves novice mode's two simplified presets dynamically against `agy models`:
+ * - `chat`: Gemini Helium (Medium), falling back to Hydrogen/Flash (Medium)
+ * - `work`: Orchestrator (Neon High planner + Helium High executor), falling back
+ *   to another Orchestrator, Gemini Neon (High), or Gemini Helium (High)
+ */
+export function resolveNovicePresets(
+  models: ModelOption[]
+): Record<NovicePresetId, NovicePresetTarget> {
+  const families = groupModelsIntoFamilies(models, '').filter((fam) => fam.id !== '');
+
+  // --- Resolve WORK preset ---
+  let work: NovicePresetTarget = {
+    preset: 'work',
+    model: '',
+    effort: '',
+    resolvedLabel: '默认模型',
+    isExact: false,
+  };
+
+  const orchNeon = families.find((fam) => {
+    const p = familyProbe(fam);
+    return p.includes('orchestrator') && (p.includes('neon') || p.includes('gemini-pro-orchestrator'));
+  });
+  const orchNonCarbon = !orchNeon
+    ? families.find((fam) => {
+        const p = familyProbe(fam);
+        return p.includes('orchestrator') && !p.includes('carbon');
+      })
+    : undefined;
+  const orchAny =
+    !orchNeon && !orchNonCarbon
+      ? families.find((fam) => familyProbe(fam).includes('orchestrator'))
+      : undefined;
+
+  if (orchNeon) {
+    const target = pickFamilyEffort(orchNeon, 'high');
+    work = {
+      preset: 'work',
+      model: target.model,
+      effort: '',
+      resolvedLabel: 'Orchestrator (Neon High 规划 · Helium High 执行)',
+      isExact: true,
+    };
+  } else if (orchNonCarbon) {
+    const target = pickFamilyEffort(orchNonCarbon, 'high');
+    work = {
+      preset: 'work',
+      model: target.model,
+      effort: '',
+      resolvedLabel: orchNonCarbon.displayName,
+      isExact: true,
+    };
+  } else if (orchAny) {
+    const target = pickFamilyEffort(orchAny, 'high');
+    work = {
+      preset: 'work',
+      model: target.model,
+      effort: '',
+      resolvedLabel: orchAny.displayName,
+      isExact: false,
+    };
+  } else {
+    const neonFam = families.find((fam) => familyProbe(fam).includes('neon'));
+    const heliumFam = !neonFam
+      ? families.find((fam) => familyProbe(fam).includes('helium'))
+      : undefined;
+    if (neonFam) {
+      const target = pickFamilyEffort(neonFam, 'high');
+      work = {
+        preset: 'work',
+        model: target.model,
+        effort: target.effort,
+        resolvedLabel: `${neonFam.displayName} · 高`,
+        isExact: false,
+      };
+    } else if (heliumFam) {
+      const target = pickFamilyEffort(heliumFam, 'high');
+      work = {
+        preset: 'work',
+        model: target.model,
+        effort: target.effort,
+        resolvedLabel: `${heliumFam.displayName} · 高`,
+        isExact: false,
+      };
+    }
+  }
+
+  // --- Resolve CHAT preset ---
+  let chat: NovicePresetTarget = {
+    preset: 'chat',
+    model: '',
+    effort: models.length > 0 ? 'medium' : '',
+    resolvedLabel: '默认模型',
+    isExact: false,
+  };
+
+  const heliumChat = families.find((fam) => familyProbe(fam).includes('helium'));
+  const hydrogenChat = !heliumChat
+    ? families.find((fam) => familyProbe(fam).includes('hydrogen'))
+    : undefined;
+  const flashChat =
+    !heliumChat && !hydrogenChat
+      ? families.find((fam) => familyProbe(fam).includes('flash'))
+      : undefined;
+
+  if (heliumChat) {
+    const target = pickFamilyEffort(heliumChat, 'medium');
+    chat = {
+      preset: 'chat',
+      model: target.model,
+      effort: target.effort,
+      resolvedLabel: 'Gemini Helium · 中',
+      isExact: true,
+    };
+  } else if (hydrogenChat) {
+    const target = pickFamilyEffort(hydrogenChat, 'medium');
+    chat = {
+      preset: 'chat',
+      model: target.model,
+      effort: target.effort,
+      resolvedLabel: `${hydrogenChat.displayName} · 中`,
+      isExact: false,
+    };
+  } else if (flashChat) {
+    const target = pickFamilyEffort(flashChat, 'medium');
+    chat = {
+      preset: 'chat',
+      model: target.model,
+      effort: target.effort,
+      resolvedLabel: `${flashChat.displayName} · 中`,
+      isExact: false,
+    };
+  }
+
+  return { chat, work };
+}
+
+/**
+ * Determines which novice preset (`chat` | `work`) matches a session's current model & effort.
+ * Returns `null` when a legacy/custom session uses an unrelated model.
+ */
+export function detectNovicePreset(
+  model: string,
+  effort: string,
+  models: ModelOption[]
+): NovicePresetId | null {
+  const trimmedModel = model.trim();
+  if (!trimmedModel) return 'chat';
+
+  const presets = resolveNovicePresets(models);
+  const families = groupModelsIntoFamilies(models, trimmedModel);
+
+  const matchesTarget = (target: NovicePresetTarget): boolean => {
+    if (!target.model || target.model !== trimmedModel) return false;
+    const fam = families.find((f) => isFamilyActive(f, trimmedModel, effort));
+    const checkEffort = Boolean(target.effort) || (fam ? !fam.hasNativeVariants : false);
+    if (!checkEffort) return true;
+    return (effort || '') === (target.effort || '');
+  };
+
+  if (matchesTarget(presets.work)) return 'work';
+  if (matchesTarget(presets.chat)) return 'chat';
+
+  const lowerModel = trimmedModel.toLowerCase();
+  if (lowerModel.includes('orchestrator')) return 'work';
+  if (
+    lowerModel.includes('helium') &&
+    (lowerModel.includes('medium') || effort === 'medium')
+  ) {
+    return 'chat';
+  }
+  return null;
+}

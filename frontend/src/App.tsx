@@ -8,6 +8,7 @@ import { TerminalView } from './components/TerminalView';
 import { SettingsView } from './components/SettingsView';
 import { ScopedWorkspaceModal } from './components/ScopedWorkspaceModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { resolveNovicePresets, type NovicePresetId } from './utils/modelCatalog';
 import type {
   ActiveTab,
   AgyStatus,
@@ -296,16 +297,28 @@ export default function App() {
   };
 
   const createSessionNow = useCallback(
-    async (opts?: { workspaceFolder?: string }): Promise<ChatSession | null> => {
+    async (opts?: { workspaceFolder?: string; novicePreset?: NovicePresetId }): Promise<ChatSession | null> => {
       const seq = ++selectSeqRef.current;
+      const isNovice = settings?.user_mode === 'novice';
+      const noviceTarget = isNovice
+        ? resolveNovicePresets(models)[opts?.novicePreset ?? 'chat']
+        : null;
       try {
         const created = await api.createSession({
           ...(settings?.workspace_scoped
             ? { workspace_folder: opts?.workspaceFolder ?? '' }
             : { workspace: settings?.default_workspace }),
-          model: settings?.default_model,
-          effort: settings?.default_effort,
-          permission_mode: settings?.default_permission_mode,
+          ...(isNovice && noviceTarget
+            ? {
+                model: noviceTarget.model,
+                effort: noviceTarget.effort,
+                permission_mode: 'default',
+              }
+            : {
+                model: settings?.default_model,
+                effort: settings?.default_effort,
+                permission_mode: settings?.default_permission_mode,
+              }),
         });
         if (selectSeqRef.current === seq) {
           setActiveSession(created);
@@ -320,7 +333,7 @@ export default function App() {
         return null;
       }
     },
-    [settings, refreshSessionsList]
+    [settings, models, refreshSessionsList]
   );
 
   const handleNewSession = useCallback(() => {
@@ -718,6 +731,7 @@ export default function App() {
       <ShortcutsModal
         open={shortcutsOpen}
         workspaceScoped={Boolean(settings?.workspace_scoped)}
+        userMode={settings?.user_mode}
         onClose={() => setShortcutsOpen(false)}
       />
 

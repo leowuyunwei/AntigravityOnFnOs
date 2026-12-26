@@ -555,6 +555,16 @@ type ModelOption struct {
 	Label string `json:"label"`
 }
 
+// CachedModels returns a copy of cached `agy models` entries without blocking on CLI execution.
+func (m *Manager) CachedModels() []ModelOption {
+	m.modelsMu.Lock()
+	defer m.modelsMu.Unlock()
+	if len(m.modelsCached) == 0 {
+		return nil
+	}
+	return append([]ModelOption(nil), m.modelsCached...)
+}
+
 // ListModels runs `agy models` (using cached results when fresh).
 func (m *Manager) ListModels(ctx context.Context) ([]ModelOption, error) {
 	return m.ListModelsWithRefresh(ctx, false)

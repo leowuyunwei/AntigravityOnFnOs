@@ -1,15 +1,18 @@
 import React, { useEffect } from 'react';
 import { Keyboard, X } from 'lucide-react';
+import type { UserMode } from '../types';
 
 export interface ShortcutsModalProps {
   open: boolean;
   workspaceScoped?: boolean;
+  userMode?: UserMode;
   onClose: () => void;
 }
 
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({
   open,
   workspaceScoped = false,
+  userMode = 'expert',
   onClose,
 }) => {
   useEffect(() => {
@@ -34,17 +37,27 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({
     { keys: ['Esc'], label: '关闭当前弹窗或菜单' },
   ];
 
-  const tips = workspaceScoped
+  const isNovice = userMode === 'novice';
+  const tips = isNovice
     ? [
-        '新建对话时，只需在自己的工作文件夹里选一个或新建一个子文件夹即可。',
-        '可将不常用的对话「归档」保持列表整洁，在归档里发新消息会自动恢复。',
-        '重要对话可以点击「置顶」，始终显示在列表最上方。',
+        '日常聊天选「Chat 对话」（响应更快、更省额度）；整理文件或复杂任务切到「Work 工作」。',
+        '支持直接拖拽或粘贴图片、文档到输入框（单文件上限 20MB）。',
+        ...(workspaceScoped
+          ? ['新建对话时，只需在自己的工作文件夹里选一个或新建一个子文件夹即可。']
+          : []),
+        '重要对话可以点击「置顶」，不常用的可以「归档」保持列表整洁。',
       ]
-    : [
-        '输入 / 可呼出快捷 CLI 命令面板（如 /plan、/compact、/usage）。',
-        '支持直接粘贴或拖拽图片、文档、日志文件到输入框（单文件上限 20MB）。',
-        '重要对话可「置顶」，已完成对话可「归档」并支持一键撤销或批量清空。',
-      ];
+    : workspaceScoped
+      ? [
+          '新建对话时，只需在自己的工作文件夹里选一个或新建一个子文件夹即可。',
+          '可将不常用的对话「归档」保持列表整洁，在归档里发新消息会自动恢复。',
+          '重要对话可以点击「置顶」，始终显示在列表最上方。',
+        ]
+      : [
+          '输入 / 可呼出快捷 CLI 命令面板（如 /plan、/compact、/usage）。',
+          '支持直接粘贴或拖拽图片、文档、日志文件到输入框（单文件上限 20MB）。',
+          '重要对话可「置顶」，已完成对话可「归档」并支持一键撤销或批量清空。',
+        ];
 
   return (
     <div
