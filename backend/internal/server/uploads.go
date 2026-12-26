@@ -88,6 +88,97 @@ func (s *Server) uploadsBaseDir() string {
 	return filepath.Join(s.cfgStore.Paths().DataDir, "uploads")
 }
 
+func (s *Server) sanitizeChatAttachments(sessionID string, user RequestUser, raw []session.Attachment) ([]session.Attachment, []string, error) {
+	if len(raw) == 0 {
+		return nil, nil, nil
+	}
+	cleanSessionID, ok := validatePathSegment(strings.TrimSpace(sessionID))
+	if !ok {
+		return nil, nil, errors.New("无效的会话 ID")
+	}
+
+	base := filepath.Clean(s.uploadsBaseDir())
+	cleaned := make([]session.Attachment, 0, len(raw))
+	seenDirs := make(map[string]bool)
+	var uploadDirs []string
+
+	for _, att := range raw {
+		var bucket, filename string
+		rawURL := strings.TrimSpace(att.URL)
+		if rawURL != "" {
+			if s.gatewayPrefix != "" && strings.HasPrefix(rawURL, s.gatewayPrefix+"/") {
+				rawURL = strings.TrimPrefix(rawURL, s.gatewayPrefix)
+			}
+			if !strings.HasPrefix(rawURL, "/api/uploads/") {
+				return nil, nil, errors.New("无效的附件路径")
+			}
+			parts := strings.Split(strings.TrimPrefix(rawURL, "/api/uploads/"), "/")
+			if len(parts) != 2 {
+				return nil, nil, errors.New("无效的附件路径")
+			}
+			bucket, filename = parts[0], parts[1]
+		} else {
+			rawPath := strings.TrimSpace(att.Path)
+			if rawPath == "" {
+				return nil, nil, errors.New("无效的附件路径")
+			}
+			rel, err := filepath.Rel(base, filepath.Clean(rawPath))
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return nil, nil, errors.New("无效的附件路径")
+			}
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			if len(parts) != 2 {
+				return nil, nil, errors.New("无效的附件路径")
+			}
+			bucket, filename = parts[0], parts[1]
+		}
+
+		bucket, ok = validatePathSegment(bucket)
+		if !ok {
+			return nil, nil, errors.New("无效的附件路径")
+		}
+		filename, ok = validatePathSegment(filename)
+		if !ok {
+			return nil, nil, errors.New("无效的附件路径")
+		}
+		if bucket != cleanSessionID && !(bucket == "shared" && !user.FromGateway) {
+			return nil, nil, errors.New("无效的附件路径")
+		}
+
+		fullPath := filepath.Join(base, bucket, filename)
+		rel, err := filepath.Rel(base, fullPath)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, nil, errors.New("无效的附件路径")
+		}
+		info, err := os.Stat(fullPath)
+		if err != nil || info.IsDir() {
+			return nil, nil, errors.New("附件文件不存在")
+		}
+
+		name := strings.TrimSpace(att.Name)
+		if name == "" {
+			name = filename
+		}
+		cleaned = append(cleaned, session.Attachment{
+			ID:       att.ID,
+			Name:     name,
+			Path:     fullPath,
+			URL:      "/api/uploads/" + bucket + "/" + filename,
+			MimeType: att.MimeType,
+			Size:     info.Size(),
+			IsImage:  att.IsImage && isSafeRasterImage(fullPath),
+		})
+
+		bucketDir := filepath.Join(base, bucket)
+		if !seenDirs[bucketDir] {
+			seenDirs[bucketDir] = true
+			uploadDirs = append(uploadDirs, bucketDir)
+		}
+	}
+
+	return cleaned, uploadDirs, nil
+}
+
 func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize+1024*1024)
 	if err := r.ParseMultipartForm(maxUploadSize); err != nil {

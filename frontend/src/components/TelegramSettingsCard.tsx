@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   KeyRound,
   RefreshCw,
@@ -10,12 +10,17 @@ import {
   FolderOpen,
   CheckCircle2,
   AlertCircle,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { AgyUsage, ModelOption, TelegramStatus } from '../types';
 import { DirPickerModal } from './DirPickerModal';
 import { ModelPickerButton } from './ModelPickerButton';
 import { TelegramIcon } from './ChannelIcons';
+import { copyToClipboard } from '../utils/fnosBridge';
 
 interface TelegramSettingsCardProps {
   models: ModelOption[];
@@ -47,7 +52,10 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
   const [showLogs, setShowLogs] = useState(false);
 
   const [botToken, setBotToken] = useState('');
+  const [showToken, setShowToken] = useState(false);
   const [bindOwnerID, setBindOwnerID] = useState('');
+  const [confirmUnbind, setConfirmUnbind] = useState(false);
+  const [logsCopied, setLogsCopied] = useState(false);
 
   const [cfgForm, setCfgForm] = useState({
     workspace: '',
@@ -62,25 +70,29 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
     allowed_chats_text: '',
   });
   const [cfgDirty, setCfgDirty] = useState(false);
+  const cfgDirtyRef = useRef(false);
   const [pickerOpen, setPickerOpen] = useState(false);
 
+  const markCfgDirty = (val: boolean) => {
+    cfgDirtyRef.current = val;
+    setCfgDirty(val);
+  };
+
   const syncFormFromStatus = useCallback((st: TelegramStatus, force = false) => {
-    setCfgDirty((dirty) => {
-      if (dirty && !force) return dirty;
-      setCfgForm({
-        workspace: st.config.workspace || '',
-        model: st.config.model || '',
-        effort: st.config.effort || '',
-        permission_mode: st.config.permission_mode || '',
-        owner_user_id: st.config.owner_user_id || '',
-        allow_private: st.config.allow_private,
-        allow_group: st.config.allow_group,
-        restrict_to_owner: st.config.restrict_to_owner,
-        allowed_users_text: (st.config.allowed_users || []).join('\n'),
-        allowed_chats_text: (st.config.allowed_chats || []).join('\n'),
-      });
-      return false;
+    if (cfgDirtyRef.current && !force) return;
+    setCfgForm({
+      workspace: st.config.workspace || '',
+      model: st.config.model || '',
+      effort: st.config.effort || '',
+      permission_mode: st.config.permission_mode || '',
+      owner_user_id: st.config.owner_user_id || '',
+      allow_private: st.config.allow_private,
+      allow_group: st.config.allow_group,
+      restrict_to_owner: st.config.restrict_to_owner,
+      allowed_users_text: (st.config.allowed_users || []).join('\n'),
+      allowed_chats_text: (st.config.allowed_chats || []).join('\n'),
     });
+    markCfgDirty(false);
   }, []);
 
   const fetchStatus = useCallback(
@@ -196,12 +208,12 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
   };
 
   const handleUnbind = async () => {
-    if (!window.confirm('确认解除当前 Telegram 机器人绑定？')) return;
     setBusy(true);
     setMsg(null);
     try {
       const st = await api.unbindTelegram();
       setStatus(st);
+      setConfirmUnbind(false);
       syncFormFromStatus(st, true);
       setMsg({ ok: true, text: '已解除 Telegram 机器人绑定' });
     } catch (err) {
@@ -284,13 +296,23 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
               <label className="mb-1 block text-xs text-slate-700 dark:text-slate-300">
                 Bot Token
               </label>
-              <input
-                type="password"
-                value={botToken}
-                onChange={(e) => setBotToken(e.target.value)}
-                placeholder="例如 123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxx"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 placeholder-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
+              <div className="relative">
+                <input
+                  type={showToken ? 'text' : 'password'}
+                  value={botToken}
+                  onChange={(e) => setBotToken(e.target.value)}
+                  placeholder="例如 123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxx"
+                  className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-9 pl-3 font-mono text-xs text-slate-900 placeholder-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowToken((v) => !v)}
+                  aria-label={showToken ? '隐藏 Bot Token' : '显示 Bot Token'}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
             </div>
             <div className="sm:col-span-2">
               <label className="mb-1 block text-xs text-slate-700 dark:text-slate-300">
@@ -374,15 +396,35 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                 <Send className="h-3.5 w-3.5" />
                 <span>测试消息</span>
               </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleUnbind}
-                className="flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-500/30 dark:bg-slate-900 dark:text-rose-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>解绑</span>
-              </button>
+              {!confirmUnbind ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmUnbind(true)}
+                  className="flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-500/30 dark:bg-slate-900 dark:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>解绑</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleUnbind}
+                    className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
+                  >
+                    确认解绑
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmUnbind(false)}
+                    className="rounded-xl px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-200/70 dark:text-slate-400"
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -397,7 +439,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                   value={cfgForm.workspace}
                   onChange={(e) => {
                     setCfgForm({ ...cfgForm, workspace: e.target.value });
-                    setCfgDirty(true);
+                    markCfgDirty(true);
                   }}
                   placeholder={defaultWorkspace || '/vol1'}
                   className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
@@ -430,7 +472,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                     model: nextModel,
                     effort: nextEffort,
                   }));
-                  setCfgDirty(true);
+                  markCfgDirty(true);
                 }}
                 onRefreshModels={onRefreshModels}
                 onRefreshUsage={onRefreshUsage}
@@ -443,7 +485,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                 value={cfgForm.permission_mode}
                 onChange={(e) => {
                   setCfgForm({ ...cfgForm, permission_mode: e.target.value });
-                  setCfgDirty(true);
+                  markCfgDirty(true);
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               >
@@ -464,7 +506,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                 value={cfgForm.owner_user_id}
                 onChange={(e) => {
                   setCfgForm({ ...cfgForm, owner_user_id: e.target.value });
-                  setCfgDirty(true);
+                  markCfgDirty(true);
                 }}
                 placeholder="例如 123456789"
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
@@ -478,7 +520,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                   checked={cfgForm.allow_private}
                   onChange={(e) => {
                     setCfgForm({ ...cfgForm, allow_private: e.target.checked });
-                    setCfgDirty(true);
+                    markCfgDirty(true);
                   }}
                 />
                 <span>允许私聊</span>
@@ -489,7 +531,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                   checked={cfgForm.allow_group}
                   onChange={(e) => {
                     setCfgForm({ ...cfgForm, allow_group: e.target.checked });
-                    setCfgDirty(true);
+                    markCfgDirty(true);
                   }}
                 />
                 <span>允许群聊 (@提及或回复)</span>
@@ -500,7 +542,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                   checked={cfgForm.restrict_to_owner}
                   onChange={(e) => {
                     setCfgForm({ ...cfgForm, restrict_to_owner: e.target.checked });
-                    setCfgDirty(true);
+                    markCfgDirty(true);
                   }}
                 />
                 <span>启用主人/白名单访问限制</span>
@@ -516,7 +558,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                 value={cfgForm.allowed_users_text}
                 onChange={(e) => {
                   setCfgForm({ ...cfgForm, allowed_users_text: e.target.value });
-                  setCfgDirty(true);
+                  markCfgDirty(true);
                 }}
                 placeholder="每行或逗号分隔"
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
@@ -532,7 +574,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
                 value={cfgForm.allowed_chats_text}
                 onChange={(e) => {
                   setCfgForm({ ...cfgForm, allowed_chats_text: e.target.value });
-                  setCfgDirty(true);
+                  markCfgDirty(true);
                 }}
                 placeholder="例如 -1001234567890"
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
@@ -577,6 +619,26 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
           </button>
           {showLogs && (
             <div className="mt-2 rounded-xl border border-slate-200 bg-slate-900 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-black/70">
+              <div className="mb-2 flex justify-end border-b border-slate-800 pb-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyToClipboard(status.logs.join('\n'));
+                    if (ok) {
+                      setLogsCopied(true);
+                      window.setTimeout(() => setLogsCopied(false), 1800);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[10px] text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                >
+                  {logsCopied ? (
+                    <Check className="h-3 w-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{logsCopied ? '已复制' : '复制日志'}</span>
+                </button>
+              </div>
               <div className="max-h-48 space-y-0.5 overflow-y-auto text-slate-200">
                 {status.logs.map((l, i) => (
                   <div key={i} className="whitespace-pre-wrap break-all">
@@ -596,7 +658,7 @@ export const TelegramSettingsCard: React.FC<TelegramSettingsCardProps> = ({
         onClose={() => setPickerOpen(false)}
         onSelect={(chosen) => {
           setCfgForm({ ...cfgForm, workspace: chosen });
-          setCfgDirty(true);
+          markCfgDirty(true);
           setPickerOpen(false);
         }}
       />

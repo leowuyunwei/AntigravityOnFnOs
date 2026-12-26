@@ -86,6 +86,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [pasteError, setPasteError] = useState('');
   const [fontSize, setFontSize] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('agy_term_font_size'));
@@ -101,6 +102,16 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const manualWorkspaceRef = useRef(Boolean(launchRequest?.workspace));
+  const lastSizeRef = useRef({ cols: 0, rows: 0 });
+  const pasteErrTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pasteErrTimerRef.current !== null) {
+        window.clearTimeout(pasteErrTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!manualWorkspaceRef.current && settings?.default_workspace) {
@@ -210,6 +221,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         };
 
         ws.onmessage = (ev) => {
+          if (disposed) return;
           if (ev.data instanceof ArrayBuffer) {
             term.write(new Uint8Array(ev.data));
           } else if (typeof ev.data === 'string') {
@@ -248,16 +260,28 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       }
     });
 
+    let resizeRafId: number | null = null;
     const resizeObserver = new ResizeObserver(() => {
-      try {
-        fitAddon.fit();
-        const ws = wsRef.current;
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      if (resizeRafId !== null) return;
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = null;
+        if (disposed) return;
+        try {
+          fitAddon.fit();
+          const cols = term.cols;
+          const rows = term.rows;
+          if (cols === lastSizeRef.current.cols && rows === lastSizeRef.current.rows) {
+            return;
+          }
+          lastSizeRef.current = { cols, rows };
+          const ws = wsRef.current;
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+          }
+        } catch {
+          // ignore resize race
         }
-      } catch {
-        // ignore resize race
-      }
+      });
     });
     resizeObserver.observe(containerRef.current);
 
@@ -265,6 +289,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
     return () => {
       disposed = true;
+      if (resizeRafId !== null) {
+        window.cancelAnimationFrame(resizeRafId);
+      }
       resizeObserver.disconnect();
       dataDisp.dispose();
       wsRef.current?.close();
@@ -429,7 +456,12 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       />
 
       {/* Mobile terminal quick-key bar */}
-      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-slate-200 bg-white px-2 py-1.5 md:hidden dark:border-slate-800 dark:bg-slate-900">
+      {pasteError && (
+        <div className="border-t border-amber-200 bg-amber-50 px-3 py-1 text-[11px] text-amber-700 md:hidden dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+          {pasteError}
+        </div>
+      )}
+      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-slate-200 bg-white px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] md:hidden dark:border-slate-800 dark:bg-slate-900">
         {[
           { label: 'Esc', data: '\x1b' },
           { label: 'Tab', data: '\t' },
@@ -452,12 +484,40 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         ))}
         <button
           type="button"
+          onClick={() => setFontSize((s) => Math.max(10, s - 1))}
+          disabled={fontSize <= 10}
+          aria-label="缩小字体"
+          className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-700 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+        >
+          A-
+        </button>
+        <button
+          type="button"
+          onClick={() => setFontSize((s) => Math.min(20, s + 1))}
+          disabled={fontSize >= 20}
+          aria-label="放大字体"
+          className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-700 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+        >
+          A+
+        </button>
+        <button
+          type="button"
           onClick={async () => {
             try {
               const txt = await navigator.clipboard.readText();
-              if (txt) sendKey(txt);
+              if (txt) {
+                setPasteError('');
+                sendKey(txt);
+              }
             } catch {
-              // ignore clipboard permission error
+              setPasteError('浏览器限制读取剪贴板，请长按终端区域粘贴。');
+              if (pasteErrTimerRef.current !== null) {
+                window.clearTimeout(pasteErrTimerRef.current);
+              }
+              pasteErrTimerRef.current = window.setTimeout(() => {
+                setPasteError('');
+                pasteErrTimerRef.current = null;
+              }, 3500);
             }
           }}
           className="shrink-0 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 active:bg-indigo-600 active:text-white dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"

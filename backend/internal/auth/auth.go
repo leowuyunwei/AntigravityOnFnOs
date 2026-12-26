@@ -124,6 +124,8 @@ func (m *Manager) ChangePassword(currentPassword, newPassword string) error {
 	if len(newPassword) < 6 {
 		return ErrWeakPassword
 	}
+	m.setupMu.Lock()
+	defer m.setupMu.Unlock()
 	hash := m.cfgStore.Get().PasswordHash
 	if hash != "" {
 		if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)); err != nil {
@@ -216,13 +218,14 @@ func (m *Manager) SetSessionCookie(w http.ResponseWriter, r *http.Request, token
 	})
 }
 
-func (m *Manager) ClearSessionCookie(w http.ResponseWriter) {
+func (m *Manager) ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")),
 		MaxAge:   -1,
 	})
 }

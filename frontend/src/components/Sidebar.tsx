@@ -32,6 +32,7 @@ interface SidebarProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   sessions: SessionSummary[];
+  runningCount?: number;
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
@@ -117,6 +118,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
   sessions,
+  runningCount = 0,
   activeSessionId,
   onSelectSession,
   onNewSession,
@@ -168,6 +170,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       clearConfirmTimer();
     };
   }, []);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [mobileOpen, onCloseMobile]);
+
+  useEffect(() => {
+    clearConfirmTimer();
+    setEditingId(null);
+    setEditingTitle('');
+    setConfirmDeleteId(null);
+  }, [sessionFilter]);
 
   useEffect(() => {
     if (editingId && editInputRef.current) {
@@ -256,7 +274,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       .map((key) => ({ key, label: DATE_GROUP_LABELS[key], items: groups[key] }));
   }, [sessions, searchQuery, sessionFilter, workspaceScoped, workspaceRootName]);
 
-  const sidebarBody = (
+  const renderSidebarBody = (attachSearchRef: boolean) => (
     <aside className="flex h-full w-72 max-w-[82vw] shrink-0 flex-col border-r border-slate-200 bg-white lg:w-64 dark:border-slate-800/90 dark:bg-slate-900/95">
       {/* Brand */}
       <div className="flex items-center gap-2.5 border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
@@ -267,7 +285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
             Antigravity
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.40</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.41</div>
         </div>
         {onToggleCollapse && (
           <button
@@ -452,7 +470,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="relative flex items-center">
             <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
             <input
-              ref={searchInputRef}
+              ref={attachSearchRef ? searchInputRef : undefined}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -502,7 +520,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onClick={() => {
                       if (isEditing || isConfirmingDelete) return;
                       onSelectSession(sess.id);
-                      onSelectTab('chat');
                     }}
                     className={`group relative flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition ${
                       isSelected
@@ -620,7 +637,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:group-hover:opacity-100">
+                        <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
                           {onPinSession && sessionFilter === 'active' && (
                             <button
                               type="button"
@@ -689,12 +706,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Bottom status, theme toggle & logout */}
       <div className="space-y-2 border-t border-slate-200 p-3 dark:border-slate-800">
-        <div
+        <button
+          type="button"
+          disabled={!isAdmin}
           onClick={() => {
             if (isAdmin) onSelectTab('settings');
           }}
-          className={`rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] transition dark:border-slate-800 dark:bg-slate-950/70 ${
-            isAdmin ? 'cursor-pointer hover:border-slate-300 dark:hover:border-slate-700' : ''
+          className={`w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-left text-[11px] transition dark:border-slate-800 dark:bg-slate-950/70 ${
+            isAdmin ? 'cursor-pointer hover:border-slate-300 dark:hover:border-slate-700' : 'cursor-default'
           }`}
         >
           <div className="flex items-center justify-between">
@@ -750,7 +769,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               })}
             </div>
           )}
-        </div>
+        </button>
 
         <div
           className={`grid gap-1.5 ${
@@ -842,15 +861,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => onSelectTab('chat')}
-          title="Web Chat 对话"
+          title={runningCount > 0 ? `Web Chat 对话 (${runningCount} 个后台运行中)` : 'Web Chat 对话'}
           aria-label="Web Chat 对话"
-          className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
+          className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition ${
             activeTab === 'chat'
               ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
               : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
           }`}
         >
           <MessageSquare className="h-4 w-4" />
+          {runningCount > 0 && (
+            <span
+              title={`${runningCount} 个会话正在后台运行`}
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-500 px-1 text-[9px] font-bold text-white shadow-xs ring-2 ring-white dark:ring-slate-900"
+            >
+              {runningCount > 9 ? '9+' : runningCount}
+            </span>
+          )}
         </button>
 
         {isAdmin && (
@@ -966,7 +993,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <>
       {/* Desktop persistent sidebar (>= 1024px) */}
-      {collapsed ? collapsedRail : <div className="hidden h-full lg:flex">{sidebarBody}</div>}
+      {collapsed ? collapsedRail : <div className="hidden h-full lg:flex">{renderSidebarBody(!mobileOpen)}</div>}
 
       {/* Mobile / narrow-window slide-over drawer (< 1024px) */}
       {mobileOpen && (
@@ -975,7 +1002,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="fixed inset-0 bg-black/50 backdrop-blur-xs"
             onClick={onCloseMobile}
           />
-          <div className="ui-slide-in-left relative z-50 flex h-full">{sidebarBody}</div>
+          <div className="ui-slide-in-left relative z-50 flex h-full">{renderSidebarBody(true)}</div>
         </div>
       )}
     </>

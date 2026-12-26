@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Folder, FolderOpen, HardDrive, ArrowUp, X, Check, Eye, EyeOff, Search } from 'lucide-react';
 import { api } from '../api/client';
 import type { BrowseResponse } from '../types';
@@ -24,20 +24,25 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
   const [filterQuery, setFilterQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const loadSeqRef = useRef(0);
 
   const loadDir = async (targetPath: string, hidden = showHidden) => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     setFilterQuery('');
     try {
       const resp = await api.browseFS(targetPath, hidden);
+      if (loadSeqRef.current !== seq) return;
       setData(resp);
       setManualPath(resp.path);
     } catch (err) {
-      setData(null);
+      if (loadSeqRef.current !== seq) return;
       setError(err instanceof Error ? err.message : '无法读取该目录');
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   };
 
@@ -73,6 +78,9 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
     >
       <div
         className="ui-pop-in flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"

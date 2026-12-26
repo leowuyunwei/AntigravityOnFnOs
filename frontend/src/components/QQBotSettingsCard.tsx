@@ -14,12 +14,17 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { AgyUsage, ModelOption, QQBotQRStatus, QQBotStatus } from '../types';
 import { DirPickerModal } from './DirPickerModal';
 import { ModelPickerButton } from './ModelPickerButton';
 import { QQIcon } from './ChannelIcons';
+import { copyToClipboard } from '../utils/fnosBridge';
 
 interface QQBotSettingsCardProps {
   models: ModelOption[];
@@ -66,8 +71,10 @@ export const QQBotSettingsCard: React.FC<QQBotSettingsCardProps> = ({
   const [showManual, setShowManual] = useState(false);
   const [manualAppId, setManualAppId] = useState('');
   const [manualAppSecret, setManualAppSecret] = useState('');
+  const [showSecret, setShowSecret] = useState(false);
   const [manualOwnerOpenId, setManualOwnerOpenId] = useState('');
   const [confirmUnbind, setConfirmUnbind] = useState(false);
+  const [logsCopied, setLogsCopied] = useState(false);
 
   // Bot runtime & access control form
   const [botForm, setBotForm] = useState({
@@ -203,9 +210,11 @@ export const QQBotSettingsCard: React.FC<QQBotSettingsCardProps> = ({
     setBusy(true);
     try {
       await api.cancelQQBotQR();
+    } catch {
+      // ignore cancel race
+    } finally {
       setQr(null);
       setQrDataUrl('');
-    } finally {
       setBusy(false);
     }
   };
@@ -513,13 +522,23 @@ export const QQBotSettingsCard: React.FC<QQBotSettingsCardProps> = ({
               <label className="mb-1 block text-xs text-slate-600 dark:text-slate-400">
                 AppSecret <span className="text-rose-500">*</span>
               </label>
-              <input
-                type="password"
-                value={manualAppSecret}
-                onChange={(e) => setManualAppSecret(e.target.value)}
-                placeholder="机器人的 AppSecret"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-              />
+              <div className="relative">
+                <input
+                  type={showSecret ? 'text' : 'password'}
+                  value={manualAppSecret}
+                  onChange={(e) => setManualAppSecret(e.target.value)}
+                  placeholder="机器人的 AppSecret"
+                  className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-9 pl-3 font-mono text-xs text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSecret((v) => !v)}
+                  aria-label={showSecret ? '隐藏 AppSecret' : '显示 AppSecret'}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
             </div>
             <div className="sm:col-span-2">
               <label className="mb-1 block text-xs text-slate-600 dark:text-slate-400">
@@ -592,7 +611,7 @@ export const QQBotSettingsCard: React.FC<QQBotSettingsCardProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={busy || !status.connected}
+                    disabled={busy || !status.can_send_test}
                     onClick={handleTestMessage}
                     title={
                       !status.connected
@@ -858,12 +877,34 @@ export const QQBotSettingsCard: React.FC<QQBotSettingsCardProps> = ({
             {showLogs ? '隐藏运行日志' : `查看运行日志（最近 ${status.logs.length} 行）`}
           </button>
           {showLogs && (
-            <div className="mt-2 max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-slate-900 p-3 font-mono text-[11px] text-slate-200 dark:border-slate-800 dark:bg-black/70">
-              {status.logs.map((line, idx) => (
-                <div key={idx} className="whitespace-pre-wrap break-all">
-                  {line}
-                </div>
-              ))}
+            <div className="mt-2 rounded-xl border border-slate-200 bg-slate-900 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-black/70">
+              <div className="mb-2 flex justify-end border-b border-slate-800 pb-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyToClipboard(status.logs.join('\n'));
+                    if (ok) {
+                      setLogsCopied(true);
+                      window.setTimeout(() => setLogsCopied(false), 1800);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[10px] text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                >
+                  {logsCopied ? (
+                    <Check className="h-3 w-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{logsCopied ? '已复制' : '复制日志'}</span>
+                </button>
+              </div>
+              <div className="max-h-48 space-y-0.5 overflow-y-auto text-slate-200">
+                {status.logs.map((line, idx) => (
+                  <div key={idx} className="whitespace-pre-wrap break-all">
+                    {line}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

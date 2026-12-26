@@ -28,6 +28,7 @@ type Manager struct {
 	client    *Client
 	bridge    *bridge
 
+	ctrlMu          sync.Mutex
 	mu              sync.Mutex
 	cfg             BotConfig
 	state           BotState
@@ -227,7 +228,13 @@ func (m *Manager) StartBackground() {
 }
 
 func (m *Manager) startLoop() {
-	m.stopLoop()
+	m.ctrlMu.Lock()
+	defer m.ctrlMu.Unlock()
+	m.startLoopLocked()
+}
+
+func (m *Manager) startLoopLocked() {
+	m.stopLoopLocked()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -245,6 +252,12 @@ func (m *Manager) startLoop() {
 }
 
 func (m *Manager) stopLoop() {
+	m.ctrlMu.Lock()
+	defer m.ctrlMu.Unlock()
+	m.stopLoopLocked()
+}
+
+func (m *Manager) stopLoopLocked() {
 	m.mu.Lock()
 	cancel := m.runCancel
 	done := m.runDone
@@ -360,6 +373,12 @@ func (m *Manager) BindToken(ctx context.Context, botToken, ownerUserID string) (
 
 	nowStr := time.Now().Format(time.RFC3339)
 	m.mu.Lock()
+	if m.cfg.BotID != 0 && m.cfg.BotID != me.ID {
+		m.state.LastUpdateID = 0
+		m.state.LastChatID = 0
+		m.state.Conversations = make(map[string]string)
+		m.saveStateLocked()
+	}
 	m.cfg.Enabled = true
 	m.cfg.BotToken = botToken
 	m.cfg.BotID = me.ID

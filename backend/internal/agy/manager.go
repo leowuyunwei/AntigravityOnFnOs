@@ -318,6 +318,9 @@ func (m *Manager) BuildEnv(extra ...string) []string {
 	if cfg.NoProxy != "" {
 		envMap["NO_PROXY"] = cfg.NoProxy
 		envMap["no_proxy"] = cfg.NoProxy
+	} else {
+		delete(envMap, "NO_PROXY")
+		delete(envMap, "no_proxy")
 	}
 
 	for _, kv := range extra {
@@ -608,6 +611,9 @@ func (m *Manager) ListModelsWithRefresh(ctx context.Context, forceRefresh bool) 
 		}
 	}
 
+	if forceRefresh {
+		m.modelsGen++
+	}
 	call := &modelsFetchCall{
 		done: make(chan struct{}),
 		bin:  bin,
@@ -721,6 +727,9 @@ func (m *Manager) checkAuthenticatedCached(ctx context.Context, bin, homeDir str
 		}
 	}
 
+	if forceRefresh {
+		m.authGen++
+	}
 	call := &authCheckCall{
 		done: make(chan struct{}),
 		bin:  bin,

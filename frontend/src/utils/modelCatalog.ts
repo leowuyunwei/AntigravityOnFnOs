@@ -377,9 +377,15 @@ export function resolveNovicePresets(
       isExact: false,
     };
   } else {
-    const neonFam = families.find((fam) => familyProbe(fam).includes('neon'));
+    const neonFam = families.find((fam) => {
+      const p = familyProbe(fam);
+      return p.includes('neon') && !p.includes('orchestrator');
+    });
     const heliumFam = !neonFam
-      ? families.find((fam) => familyProbe(fam).includes('helium'))
+      ? families.find((fam) => {
+          const p = familyProbe(fam);
+          return p.includes('helium') && !p.includes('orchestrator');
+        })
       : undefined;
     if (neonFam) {
       const target = pickFamilyEffort(neonFam, 'high');
@@ -411,13 +417,22 @@ export function resolveNovicePresets(
     isExact: false,
   };
 
-  const heliumChat = families.find((fam) => familyProbe(fam).includes('helium'));
+  const heliumChat = families.find((fam) => {
+    const p = familyProbe(fam);
+    return p.includes('helium') && !p.includes('orchestrator');
+  });
   const hydrogenChat = !heliumChat
-    ? families.find((fam) => familyProbe(fam).includes('hydrogen'))
+    ? families.find((fam) => {
+        const p = familyProbe(fam);
+        return p.includes('hydrogen') && !p.includes('orchestrator');
+      })
     : undefined;
   const flashChat =
     !heliumChat && !hydrogenChat
-      ? families.find((fam) => familyProbe(fam).includes('flash'))
+      ? families.find((fam) => {
+          const p = familyProbe(fam);
+          return p.includes('flash') && !p.includes('orchestrator');
+        })
       : undefined;
 
   if (heliumChat) {

@@ -250,7 +250,12 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleAuthSkip(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAuthSkip(w http.ResponseWriter, r *http.Request) {
+	user := s.currentUser(r)
+	if user.FromGateway && !user.IsAdmin {
+		writeError(w, http.StatusForbidden, "仅飞牛管理员可执行此操作")
+		return
+	}
 	if err := s.authMgr.SkipInitialSetup(); err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, auth.ErrAlreadyInitialized) {
@@ -263,6 +268,11 @@ func (s *Server) handleAuthSkip(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
+	user := s.currentUser(r)
+	if user.FromGateway && !user.IsAdmin {
+		writeError(w, http.StatusForbidden, "仅飞牛管理员可执行此操作")
+		return
+	}
 	var body struct {
 		Password string `json:"password"`
 	}
@@ -307,7 +317,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	token := auth.ExtractToken(r)
 	s.authMgr.Logout(token)
-	s.authMgr.ClearSessionCookie(w)
+	s.authMgr.ClearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -833,9 +843,13 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		resolvedWS = &resolved
 	} else if body.Workspace != nil {
 		ws := strings.TrimSpace(*body.Workspace)
-		if strictScoped && ws != "" && !fsapi.IsWithinRoot(rootA, ws) {
-			writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
-			return
+		if strictScoped {
+			if ws == "" {
+				ws = rootA
+			} else if !fsapi.IsWithinRoot(rootA, ws) {
+				writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+				return
+			}
 		}
 		resolvedWS = &ws
 	}
@@ -913,6 +927,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Archived != nil && *body.Archived {
+		s.runMgr.Cancel(id)
 		s.agyMgr.CloseSession(id)
 	}
 	writeJSON(w, http.StatusOK, sessionDetailResponse{
@@ -1016,6 +1031,12 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cleanAttachments, uploadDirs, err := s.sanitizeChatAttachments(sess.ID, user, body.Attachments)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	// Reserve an active run before mutating the session so concurrent requests
 	// fail fast with 409 without appending duplicate user messages.
 	run, err := s.runMgr.Reserve(id, sess.ConversationID)
@@ -1069,8 +1090,8 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(cur.Messages) == 0 && (cur.Title == "" || cur.Title == "新对话") {
 			titleSrc := prompt
-			if titleSrc == "" && len(body.Attachments) > 0 {
-				titleSrc = "附件: " + body.Attachments[0].Name
+			if titleSrc == "" && len(cleanAttachments) > 0 {
+				titleSrc = "附件: " + cleanAttachments[0].Name
 			}
 			cur.Title = truncateTitle(titleSrc, 28)
 		}
@@ -1085,7 +1106,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.sessStore.AppendMessage(id, session.Message{
 		Role:        "user",
 		Content:     prompt,
-		Attachments: body.Attachments,
+		Attachments: cleanAttachments,
 	}); err != nil {
 		abortUnstartedRun("error", err.Error())
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -1095,7 +1116,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	// Build effective prompt + extraDirs when attachments are included
 	effectivePrompt := prompt
 	effectiveExtraDirs := append([]string(nil), sess.ExtraDirs...)
-	if len(body.Attachments) > 0 {
+	if len(cleanAttachments) > 0 {
 		var sb strings.Builder
 		if effectivePrompt != "" {
 			sb.WriteString(effectivePrompt)
@@ -1104,7 +1125,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 			sb.WriteString("请查看并分析以下附件：\n\n")
 		}
 		sb.WriteString("附带文件（位于本地磁盘，请直接读取）：\n")
-		for _, att := range body.Attachments {
+		for _, att := range cleanAttachments {
 			kind := "文件"
 			if att.IsImage {
 				kind = "图片"
@@ -1113,16 +1134,17 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		}
 		effectivePrompt = sb.String()
 
-		uploadDir := s.uploadsBaseDir()
-		hasUploadDir := false
-		for _, d := range effectiveExtraDirs {
-			if d == uploadDir {
-				hasUploadDir = true
-				break
+		for _, uploadDir := range uploadDirs {
+			hasUploadDir := false
+			for _, d := range effectiveExtraDirs {
+				if d == uploadDir {
+					hasUploadDir = true
+					break
+				}
 			}
-		}
-		if !hasUploadDir {
-			effectiveExtraDirs = append(effectiveExtraDirs, uploadDir)
+			if !hasUploadDir {
+				effectiveExtraDirs = append(effectiveExtraDirs, uploadDir)
+			}
 		}
 	}
 

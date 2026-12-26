@@ -22,6 +22,9 @@ import {
   Gauge,
   Copy,
   Check,
+  RotateCcw,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { api, streamAgyInstall } from '../api/client';
 import type {
@@ -53,6 +56,23 @@ import { copyToClipboard } from '../utils/fnosBridge';
 
 type SettingsTabId = 'cli' | 'remote' | 'channels' | 'proxy' | 'chat' | 'security';
 type RemoteChannelId = 'qqbot' | 'wechat' | 'telegram';
+
+function buildFormFromSettings(settings: AppSettings) {
+  return {
+    http_proxy: settings.http_proxy || '',
+    https_proxy: settings.https_proxy || '',
+    no_proxy: settings.no_proxy || 'localhost,127.0.0.1,::1',
+    default_model: settings.default_model || '',
+    default_effort: settings.default_effort || '',
+    default_permission_mode: (settings.default_permission_mode || 'default') as PermissionMode,
+    allow_dangerous_skip: !!settings.allow_dangerous_skip,
+    default_workspace: settings.default_workspace || '',
+    agy_binary_path: settings.agy_binary_path || '',
+    persistent_idle_minutes: settings.persistent_idle_minutes ?? 10,
+    user_workspaces: { ...(settings.user_workspaces || {}) },
+    user_modes: { ...(settings.user_modes || {}) },
+  };
+}
 
 interface SettingsViewProps {
   settings: AppSettings | null;
@@ -106,17 +126,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newUserKey, setNewUserKey] = useState('');
   const [diagCopied, setDiagCopied] = useState(false);
   const diagTimerRef = useRef<number | null>(null);
+  const saveMsgTimerRef = useRef<number | null>(null);
+  const formInitializedRef = useRef(false);
+  const installAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       if (diagTimerRef.current !== null) {
         window.clearTimeout(diagTimerRef.current);
       }
+      if (saveMsgTimerRef.current !== null) {
+        window.clearTimeout(saveMsgTimerRef.current);
+      }
+      installAbortRef.current?.abort();
     };
   }, []);
 
   const [saving, setSaving] = useState(false);
-  const [saveMsg, setSaveMsg] = useState('');
+  const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [installLogsCopied, setInstallLogsCopied] = useState(false);
+  const [rcLogsCopied, setRcLogsCopied] = useState(false);
 
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
@@ -127,6 +156,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [curPwd, setCurPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
+  const [confirmNewPwd, setConfirmNewPwd] = useState('');
+  const [showCurPwd, setShowCurPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [showConfirmNewPwd, setShowConfirmNewPwd] = useState(false);
+  const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [pickerTarget, setPickerTarget] = useState<
@@ -175,47 +209,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     const active = settings?.remote_control_enabled || rcStatus?.enabled;
-    if (!active) return;
+    if (!active || activeTab !== 'remote') return;
     const timer = window.setInterval(() => {
       fetchRcStatus();
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [settings?.remote_control_enabled, rcStatus?.enabled]);
+  }, [settings?.remote_control_enabled, rcStatus?.enabled, activeTab]);
 
   useEffect(() => {
-    if (!settings) return;
-    setForm({
-      http_proxy: settings.http_proxy || '',
-      https_proxy: settings.https_proxy || '',
-      no_proxy: settings.no_proxy || 'localhost,127.0.0.1,::1',
-      default_model: settings.default_model || '',
-      default_effort: settings.default_effort || '',
-      default_permission_mode: settings.default_permission_mode || 'default',
-      allow_dangerous_skip: !!settings.allow_dangerous_skip,
-      default_workspace: settings.default_workspace || '',
-      agy_binary_path: settings.agy_binary_path || '',
-      persistent_idle_minutes: settings.persistent_idle_minutes ?? 10,
-      user_workspaces: { ...(settings.user_workspaces || {}) },
-      user_modes: { ...(settings.user_modes || {}) },
-    });
+    if (!settings || formInitializedRef.current) return;
+    formInitializedRef.current = true;
+    setForm(buildFormFromSettings(settings));
   }, [settings]);
+
+  const showSaveNotice = (ok: boolean, text: string) => {
+    setSaveMsg({ ok, text });
+    if (saveMsgTimerRef.current !== null) {
+      window.clearTimeout(saveMsgTimerRef.current);
+    }
+    saveMsgTimerRef.current = window.setTimeout(() => {
+      setSaveMsg(null);
+      saveMsgTimerRef.current = null;
+    }, 3500);
+  };
 
   const handleSave = async () => {
     setSaving(true);
-    setSaveMsg('');
+    setSaveMsg(null);
     try {
       const updated = await api.updateSettings(form);
       onSettingsSaved(updated);
+      setForm(buildFormFromSettings(updated));
       const st = await api.agyStatus(true);
       onAgyStatusUpdated(st);
       await fetchRcStatus();
-      setSaveMsg('设置已保存并生效');
-      setTimeout(() => setSaveMsg(''), 3000);
+      showSaveNotice(true, '设置已保存并生效');
     } catch (err) {
-      setSaveMsg(err instanceof Error ? err.message : '保存失败');
+      showSaveNotice(false, err instanceof Error ? err.message : '保存失败');
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDiscard = () => {
+    if (!settings) return;
+    setForm(buildFormFromSettings(settings));
+    setSaveMsg(null);
   };
 
   const handleToggleRemoteControl = async (enabled: boolean) => {
@@ -274,6 +313,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleInstallAgy = async () => {
     if (installing) return;
+    const controller = new AbortController();
+    installAbortRef.current = controller;
     setInstalling(true);
     setInstallLogs([]);
     setInstallErr('');
@@ -283,11 +324,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         (done) => {
           if (done.status) onAgyStatusUpdated(done.status);
           if (!done.ok && done.error) setInstallErr(done.error);
-        }
+        },
+        controller.signal
       );
     } catch (err) {
-      setInstallErr(err instanceof Error ? err.message : '安装中断');
+      if (!controller.signal.aborted) {
+        setInstallErr(err instanceof Error ? err.message : '安装中断');
+      }
     } finally {
+      if (installAbortRef.current === controller) {
+        installAbortRef.current = null;
+      }
       setInstalling(false);
     }
   };
@@ -325,15 +372,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pwdBusy) return;
     setPwdMsg(null);
     if (newPwd.length < 6) {
       setPwdMsg({ ok: false, text: '新密码至少需要 6 位字符' });
       return;
     }
+    if (!settings?.password_set && newPwd !== confirmNewPwd) {
+      setPwdMsg({ ok: false, text: '两次输入的密码不一致' });
+      return;
+    }
+    setPwdBusy(true);
     try {
       await api.changePassword(curPwd, newPwd);
       setCurPwd('');
       setNewPwd('');
+      setConfirmNewPwd('');
       const refreshed = await api.getSettings();
       onSettingsSaved(refreshed);
       setPwdMsg({
@@ -342,6 +396,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
     } catch (err) {
       setPwdMsg({ ok: false, text: err instanceof Error ? err.message : '修改失败' });
+    } finally {
+      setPwdBusy(false);
     }
   };
 
@@ -472,12 +528,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!trimmed) return;
     if (!nasUsers.some((u) => u.id === trimmed)) {
       const isName = trimmed.startsWith('name:');
+      const isDigits = !isName && /^\d+$/.test(trimmed);
       setNasUsers((prev) => [
         ...prev,
         {
           id: trimmed,
-          uid: !isName && /^\d+$/.test(trimmed) ? trimmed : undefined,
-          username: isName ? trimmed.slice(5) : trimmed,
+          uid: isDigits ? trimmed : undefined,
+          username: isName ? trimmed.slice(5) : isDigits ? undefined : trimmed,
           source: 'config',
         },
       ]);
@@ -485,57 +542,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setNewUserKey('');
   };
 
-  const isDirty = useMemo(() => {
-    if (!settings) return false;
-    const base = {
-      http_proxy: settings.http_proxy || '',
-      https_proxy: settings.https_proxy || '',
-      no_proxy: settings.no_proxy || 'localhost,127.0.0.1,::1',
-      default_model: settings.default_model || '',
-      default_effort: settings.default_effort || '',
-      default_permission_mode: settings.default_permission_mode || 'default',
-      allow_dangerous_skip: !!settings.allow_dangerous_skip,
-      default_workspace: settings.default_workspace || '',
-      agy_binary_path: settings.agy_binary_path || '',
-      persistent_idle_minutes: settings.persistent_idle_minutes ?? 10,
-    };
-    if (
+  const dirtyTabs = useMemo(() => {
+    if (!settings) {
+      return { cli: false, proxy: false, chat: false };
+    }
+    const base = buildFormFromSettings(settings);
+    const cli = form.agy_binary_path !== base.agy_binary_path;
+    const proxy =
       form.http_proxy !== base.http_proxy ||
       form.https_proxy !== base.https_proxy ||
-      form.no_proxy !== base.no_proxy ||
+      form.no_proxy !== base.no_proxy;
+
+    let chat =
       form.default_model !== base.default_model ||
       form.default_effort !== base.default_effort ||
       form.default_permission_mode !== base.default_permission_mode ||
       form.allow_dangerous_skip !== base.allow_dangerous_skip ||
       form.default_workspace !== base.default_workspace ||
-      form.agy_binary_path !== base.agy_binary_path ||
-      form.persistent_idle_minutes !== base.persistent_idle_minutes
-    ) {
-      return true;
+      form.persistent_idle_minutes !== base.persistent_idle_minutes;
+
+    if (!chat) {
+      const prevMap = settings.user_workspaces || {};
+      const curMap = form.user_workspaces || {};
+      const prevKeys = Object.keys(prevMap).filter((k) => Boolean(prevMap[k]));
+      const curKeys = Object.keys(curMap).filter((k) => Boolean(curMap[k]));
+      if (prevKeys.length !== curKeys.length) {
+        chat = true;
+      } else {
+        for (const k of curKeys) {
+          if ((prevMap[k] || '') !== (curMap[k] || '')) {
+            chat = true;
+            break;
+          }
+        }
+      }
     }
-    const prevMap = settings.user_workspaces || {};
-    const curMap = form.user_workspaces || {};
-    const prevKeys = Object.keys(prevMap).filter((k) => Boolean(prevMap[k]));
-    const curKeys = Object.keys(curMap).filter((k) => Boolean(curMap[k]));
-    if (prevKeys.length !== curKeys.length) return true;
-    for (const k of curKeys) {
-      if ((prevMap[k] || '') !== (curMap[k] || '')) return true;
+    if (!chat) {
+      const prevModes = settings.user_modes || {};
+      const curModes = form.user_modes || {};
+      const prevModeKeys = Object.keys(prevModes).filter((k) => prevModes[k] === 'novice');
+      const curModeKeys = Object.keys(curModes).filter((k) => curModes[k] === 'novice');
+      if (prevModeKeys.length !== curModeKeys.length) {
+        chat = true;
+      } else {
+        for (const k of curModeKeys) {
+          if (prevModes[k] !== 'novice') {
+            chat = true;
+            break;
+          }
+        }
+      }
     }
-    const prevModes = settings.user_modes || {};
-    const curModes = form.user_modes || {};
-    const prevModeKeys = Object.keys(prevModes).filter((k) => prevModes[k] === 'novice');
-    const curModeKeys = Object.keys(curModes).filter((k) => curModes[k] === 'novice');
-    if (prevModeKeys.length !== curModeKeys.length) return true;
-    for (const k of curModeKeys) {
-      if (prevModes[k] !== 'novice') return true;
-    }
-    return false;
+    return { cli, proxy, chat };
   }, [form, settings]);
+
+  const isDirty = dirtyTabs.cli || dirtyTabs.proxy || dirtyTabs.chat;
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [isDirty]);
 
   const handleCopyDiagnostics = async () => {
     const lines = [
       '=== Antigravity for fnOS 诊断信息 ===',
-      'App Version: 0.1.40',
+      'App Version: 0.1.41',
       `CLI Installed: ${agyStatus?.installed ? 'yes' : 'no'}`,
       `CLI Version: ${agyStatus?.version || 'unknown'}`,
       `CLI Latest: ${agyStatus?.latest_version || 'unknown'}`,
@@ -565,20 +641,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     connected?: boolean;
     connection_state?: string;
     config?: { configured?: boolean; enabled?: boolean };
-  } | null) => {
-    if (!st) return { configured: false, connected: false, text: '' };
+  } | null): {
+    configured: boolean;
+    connected: boolean;
+    tone: 'emerald' | 'amber' | 'rose' | 'slate';
+    text: string;
+  } => {
+    if (!st) return { configured: false, connected: false, tone: 'slate', text: '' };
     const configured = Boolean(st.config?.configured);
     const connected = Boolean(st.connected);
-    const text = connected
-      ? '在线'
-      : st.connection_state === 'connecting' || st.connection_state === 'reconnecting'
-        ? '连接中'
-        : configured
-          ? st.config?.enabled
-            ? '未连接'
-            : '已暂停'
-          : '';
-    return { configured, connected, text };
+    if (connected) {
+      return { configured, connected, tone: 'emerald', text: '在线' };
+    }
+    if (st.connection_state === 'connecting' || st.connection_state === 'reconnecting') {
+      return { configured, connected, tone: 'amber', text: '连接中' };
+    }
+    if (st.connection_state === 'error') {
+      return { configured, connected, tone: 'rose', text: '异常' };
+    }
+    if (configured) {
+      return {
+        configured,
+        connected,
+        tone: 'slate',
+        text: st.config?.enabled ? '未连接' : '已暂停',
+      };
+    }
+    return { configured, connected, tone: 'slate', text: '' };
   };
 
   const qqInfo = formatChannelBadge(qqStatus);
@@ -593,8 +682,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="min-w-0">
             <h1 className="text-sm font-semibold text-slate-900 dark:text-white">设置中心</h1>
             {saveMsg ? (
-              <p className="truncate text-[11px] text-emerald-600 dark:text-emerald-400">
-                {saveMsg}
+              <p
+                className={`truncate text-[11px] ${
+                  saveMsg.ok
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {saveMsg.text}
               </p>
             ) : isDirty ? (
               <p className="flex items-center gap-1 truncate text-[11px] text-amber-600 dark:text-amber-400">
@@ -603,28 +698,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             ) : null}
           </div>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-50 ${
-              isDirty
-                ? 'bg-amber-600 hover:bg-amber-500'
-                : 'bg-indigo-600 hover:bg-indigo-500'
-            }`}
-          >
-            {saving ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Save className="h-3.5 w-3.5" />
+          <div className="flex shrink-0 items-center gap-1.5">
+            {isDirty && (
+              <button
+                type="button"
+                onClick={handleDiscard}
+                disabled={saving}
+                title="还原未保存更改"
+                aria-label="还原更改"
+                className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>还原</span>
+              </button>
             )}
-            <span>{isDirty ? '保存更改' : '保存设置'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-50 ${
+                isDirty
+                  ? 'bg-amber-600 hover:bg-amber-500'
+                  : 'bg-indigo-600 hover:bg-indigo-500'
+              }`}
+            >
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              <span>{isDirty ? '保存更改' : '保存设置'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {categories.map((cat) => {
             const active = cat.id === activeTab;
+            const tabDirty =
+              cat.id === 'cli'
+                ? dirtyTabs.cli
+                : cat.id === 'proxy'
+                  ? dirtyTabs.proxy
+                  : cat.id === 'chat'
+                    ? dirtyTabs.chat
+                    : false;
             return (
               <button
                 type="button"
@@ -638,9 +756,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <span className={cat.iconColor}>{cat.icon}</span>
                 <span>{cat.label}</span>
-                {cat.dotColor && (
+                {tabDirty ? (
+                  <span
+                    title="本页有未保存更改"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 ring-2 ring-amber-500/20"
+                  />
+                ) : cat.dotColor ? (
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cat.dotColor}`} />
-                )}
+                ) : null}
               </button>
             );
           })}
@@ -659,6 +782,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <nav className="flex-1 space-y-1 overflow-y-auto">
           {categories.map((cat) => {
             const active = cat.id === activeTab;
+            const tabDirty =
+              cat.id === 'cli'
+                ? dirtyTabs.cli
+                : cat.id === 'proxy'
+                  ? dirtyTabs.proxy
+                  : cat.id === 'chat'
+                    ? dirtyTabs.chat
+                    : false;
             return (
               <button
                 type="button"
@@ -675,9 +806,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
                 <span className={`${cat.iconColor} shrink-0`}>{cat.icon}</span>
                 <span className="min-w-0 flex-1 truncate">{cat.label}</span>
-                {cat.dotColor && (
+                {tabDirty ? (
+                  <span
+                    title="本页有未保存更改"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 ring-2 ring-amber-500/20"
+                  />
+                ) : cat.dotColor ? (
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cat.dotColor}`} />
-                )}
+                ) : null}
               </button>
             );
           })}
@@ -685,8 +821,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="mt-3 space-y-2 border-t border-slate-200/80 pt-3 dark:border-slate-800/80">
           {saveMsg ? (
-            <div className="px-1 text-center text-[11px] text-emerald-600 dark:text-emerald-400">
-              {saveMsg}
+            <div
+              className={`px-1 text-center text-[11px] ${
+                saveMsg.ok
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {saveMsg.text}
             </div>
           ) : isDirty ? (
             <div className="flex items-center justify-center gap-1.5 px-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
@@ -711,6 +853,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
             <span>{isDirty ? '保存未保存更改' : '保存全部设置'}</span>
           </button>
+          {isDirty && (
+            <button
+              type="button"
+              onClick={handleDiscard}
+              disabled={saving}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>还原更改</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -729,23 +882,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
               {currentCat.hasSave && (
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={saving}
-                  className={`hidden items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium shadow-2xs transition disabled:opacity-50 md:flex ${
-                    isDirty
-                      ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300'
-                      : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-400 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-indigo-500/60'
-                  }`}
-                >
-                  {saving ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Save className="h-3.5 w-3.5" />
+                <div className="hidden items-center gap-2 md:flex">
+                  {isDirty && (
+                    <button
+                      type="button"
+                      onClick={handleDiscard}
+                      disabled={saving}
+                      className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 shadow-2xs transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>还原更改</span>
+                    </button>
                   )}
-                  <span>{isDirty ? '保存更改' : '保存本页设置'}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={saving}
+                    className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium shadow-2xs transition disabled:opacity-50 ${
+                      isDirty
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-400 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-indigo-500/60'
+                    }`}
+                  >
+                    {saving ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    <span>{isDirty ? '保存更改' : '保存本页设置'}</span>
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -904,6 +1070,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {(installLogs.length > 0 || installErr) && (
                 <div className="mt-4 rounded-xl border border-slate-200 bg-slate-900 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-black/70">
+                  {installLogs.length > 0 && (
+                    <div className="mb-2 flex justify-end border-b border-slate-800 pb-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyToClipboard(
+                            installLogs.join('\n') + (installErr ? `\n${installErr}` : '')
+                          );
+                          if (ok) {
+                            setInstallLogsCopied(true);
+                            window.setTimeout(() => setInstallLogsCopied(false), 1800);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[10px] text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                      >
+                        {installLogsCopied ? (
+                          <Check className="h-3 w-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span>{installLogsCopied ? '已复制' : '复制日志'}</span>
+                      </button>
+                    </div>
+                  )}
                   <div className="max-h-48 space-y-0.5 overflow-y-auto text-slate-200">
                     {installLogs.map((l, i) => (
                       <div key={i} className="whitespace-pre-wrap break-all">
@@ -964,7 +1154,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <div className="mt-3 space-y-2.5">
                           {orderedBuckets.map((bucket) => {
                             const tone = getQuotaTone(bucket.remaining_percent);
-                            const reset = formatResetCountdown(bucket.reset_time);
+                            const reset = formatResetCountdown(
+                              bucket.reset_time,
+                              bucket.remaining_percent
+                            );
                             return (
                               <div key={bucket.id || bucket.window || bucket.name} className="space-y-1">
                                 <div className="flex items-center justify-between text-[11px]">
@@ -1141,6 +1334,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </button>
                   {showRcLogs && (
                     <div className="mt-2 rounded-xl border border-slate-200 bg-slate-900 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-black/70">
+                      <div className="mb-2 flex justify-end border-b border-slate-800 pb-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyToClipboard(rcStatus.logs.join('\n'));
+                            if (ok) {
+                              setRcLogsCopied(true);
+                              window.setTimeout(() => setRcLogsCopied(false), 1800);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[10px] text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          {rcLogsCopied ? (
+                            <Check className="h-3 w-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{rcLogsCopied ? '已复制' : '复制日志'}</span>
+                        </button>
+                      </div>
                       <div className="max-h-48 space-y-0.5 overflow-y-auto text-slate-200">
                         {rcStatus.logs.map((l, i) => (
                           <div key={i} className="whitespace-pre-wrap break-all">
@@ -1255,14 +1468,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             {ch.info.text && (
                               <span
                                 className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                  ch.info.connected
+                                  ch.info.tone === 'emerald'
                                     ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                    : ch.info.tone === 'amber'
+                                      ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                                      : ch.info.tone === 'rose'
+                                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                                 }`}
                               >
                                 <span
                                   className={`h-1.5 w-1.5 rounded-full ${
-                                    ch.info.connected ? 'bg-emerald-500' : 'bg-slate-400'
+                                    ch.info.tone === 'emerald'
+                                      ? 'bg-emerald-500'
+                                      : ch.info.tone === 'amber'
+                                        ? 'bg-amber-500'
+                                        : ch.info.tone === 'rose'
+                                          ? 'bg-rose-500'
+                                          : 'bg-slate-400'
                                   }`}
                                 />
                                 <span>{ch.info.text}</span>
@@ -1739,36 +1962,85 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              <form
-                onSubmit={handleChangePassword}
-                className={`grid grid-cols-1 gap-3 ${
-                  settings?.password_set ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
-                }`}
-              >
+              <form onSubmit={handleChangePassword} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {settings?.password_set && (
-                  <input
-                    type="password"
-                    value={curPwd}
-                    onChange={(e) => setCurPwd(e.target.value)}
-                    placeholder="当前密码"
-                    className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showCurPwd ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={curPwd}
+                      onChange={(e) => setCurPwd(e.target.value)}
+                      placeholder="当前密码"
+                      className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-9 pl-3 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurPwd((v) => !v)}
+                      aria-label={showCurPwd ? '隐藏当前密码' : '显示当前密码'}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      {showCurPwd ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
                 )}
-                <input
-                  type="password"
-                  value={newPwd}
-                  onChange={(e) => setNewPwd(e.target.value)}
-                  placeholder={
-                    settings?.password_set ? '新密码（至少 6 位）' : '设置启动密码（至少 6 位）'
-                  }
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
-                />
+                <div className="relative">
+                  <input
+                    type={showNewPwd ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder={
+                      settings?.password_set ? '新密码（至少 6 位）' : '设置启动密码（至少 6 位）'
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-9 pl-3 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPwd((v) => !v)}
+                    aria-label={showNewPwd ? '隐藏新密码' : '显示新密码'}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    {showNewPwd ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+                {!settings?.password_set && (
+                  <div className="relative">
+                    <input
+                      type={showConfirmNewPwd ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={confirmNewPwd}
+                      onChange={(e) => setConfirmNewPwd(e.target.value)}
+                      placeholder="确认启动密码"
+                      className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-9 pl-3 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmNewPwd((v) => !v)}
+                      aria-label={showConfirmNewPwd ? '隐藏确认密码' : '显示确认密码'}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      {showConfirmNewPwd ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                )}
                 <button
                   type="submit"
-                  disabled={(settings?.password_set ? !curPwd : false) || !newPwd}
+                  disabled={
+                    pwdBusy ||
+                    (settings?.password_set ? !curPwd : !confirmNewPwd) ||
+                    !newPwd
+                  }
                   className="rounded-xl border border-slate-200 bg-slate-100 px-4 py-2 text-xs font-medium text-slate-800 transition hover:bg-indigo-600 hover:text-white disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 >
-                  {settings?.password_set ? '更新密码' : '设置密码并开启保护'}
+                  {pwdBusy
+                    ? '处理中...'
+                    : settings?.password_set
+                      ? '更新密码'
+                      : '设置密码并开启保护'}
                 </button>
               </form>
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   QrCode,
@@ -12,12 +12,15 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { AgyUsage, ModelOption, WeChatQRStatus, WeChatStatus } from '../types';
 import { DirPickerModal } from './DirPickerModal';
 import { ModelPickerButton } from './ModelPickerButton';
 import { WeChatIcon } from './ChannelIcons';
+import { copyToClipboard } from '../utils/fnosBridge';
 
 interface WeChatSettingsCardProps {
   models: ModelOption[];
@@ -61,22 +64,28 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
     allowed_users_text: '',
   });
   const [cfgDirty, setCfgDirty] = useState(false);
+  const cfgDirtyRef = useRef(false);
+  const [confirmUnbind, setConfirmUnbind] = useState(false);
+  const [logsCopied, setLogsCopied] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
 
+  const markCfgDirty = (val: boolean) => {
+    cfgDirtyRef.current = val;
+    setCfgDirty(val);
+  };
+
   const syncFormFromStatus = useCallback((st: WeChatStatus, force = false) => {
-    setCfgDirty((dirty) => {
-      if (dirty && !force) return dirty;
-      setCfgForm({
-        workspace: st.config.workspace || '',
-        model: st.config.model || '',
-        effort: st.config.effort || '',
-        permission_mode: st.config.permission_mode || '',
-        owner_user_id: st.config.owner_user_id || '',
-        restrict_to_owner: st.config.restrict_to_owner,
-        allowed_users_text: (st.config.allowed_users || []).join('\n'),
-      });
-      return false;
+    if (cfgDirtyRef.current && !force) return;
+    setCfgForm({
+      workspace: st.config.workspace || '',
+      model: st.config.model || '',
+      effort: st.config.effort || '',
+      permission_mode: st.config.permission_mode || '',
+      owner_user_id: st.config.owner_user_id || '',
+      restrict_to_owner: st.config.restrict_to_owner,
+      allowed_users_text: (st.config.allowed_users || []).join('\n'),
     });
+    markCfgDirty(false);
   }, []);
 
   const fetchStatus = useCallback(
@@ -103,10 +112,13 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
     return () => window.clearInterval(timer);
   }, [status?.config.configured, fetchStatus]);
 
+  const qrActive = Boolean(
+    qr && (qr.status === 'pending' || qr.status === 'scanned' || qr.status === 'connecting' || qr.status === 'starting')
+  );
+
   // Poll QR login state while active
   useEffect(() => {
-    const active = qr && (qr.status === 'pending' || qr.status === 'scanned' || qr.status === 'connecting' || qr.status === 'starting');
-    if (!active) return;
+    if (!qrActive) return;
     const timer = window.setInterval(async () => {
       try {
         const next = await api.getWeChatQRStatus();
@@ -122,7 +134,7 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
       }
     }, 1800);
     return () => window.clearInterval(timer);
-  }, [qr, fetchStatus]);
+  }, [qrActive, fetchStatus]);
 
   useEffect(() => {
     const url = qr?.verification_url;
@@ -230,13 +242,13 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
   };
 
   const handleUnbind = async () => {
-    if (!window.confirm('确认解除当前微信绑定？解除后需重新扫码接入。')) return;
     setBusy(true);
     setMsg(null);
     try {
       const st = await api.unbindWeChat();
       setStatus(st);
       setQr(null);
+      setConfirmUnbind(false);
       syncFormFromStatus(st, true);
       setMsg({ ok: true, text: '已解除微信绑定' });
     } catch (err) {
@@ -247,9 +259,6 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
   };
 
   const configured = Boolean(status?.config.configured);
-  const qrActive = Boolean(
-    qr && (qr.status === 'pending' || qr.status === 'scanned' || qr.status === 'connecting' || qr.status === 'starting')
-  );
 
   const badgeClass = status?.connected
     ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
@@ -428,15 +437,35 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
                 <Send className="h-3.5 w-3.5" />
                 <span>测试消息</span>
               </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleUnbind}
-                className="flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-500/30 dark:bg-slate-900 dark:text-rose-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>解绑</span>
-              </button>
+              {!confirmUnbind ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmUnbind(true)}
+                  className="flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-500/30 dark:bg-slate-900 dark:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>解绑</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleUnbind}
+                    className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
+                  >
+                    确认解绑
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmUnbind(false)}
+                    className="rounded-xl px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-200/70 dark:text-slate-400"
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -451,7 +480,7 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
                   value={cfgForm.workspace}
                   onChange={(e) => {
                     setCfgForm({ ...cfgForm, workspace: e.target.value });
-                    setCfgDirty(true);
+                    markCfgDirty(true);
                   }}
                   placeholder={defaultWorkspace || '/vol1'}
                   className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
@@ -484,7 +513,7 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
                     model: nextModel,
                     effort: nextEffort,
                   }));
-                  setCfgDirty(true);
+                  markCfgDirty(true);
                 }}
                 onRefreshModels={onRefreshModels}
                 onRefreshUsage={onRefreshUsage}
@@ -497,7 +526,7 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
                 value={cfgForm.permission_mode}
                 onChange={(e) => {
                   setCfgForm({ ...cfgForm, permission_mode: e.target.value });
-                  setCfgDirty(true);
+                  markCfgDirty(true);
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               >
@@ -516,7 +545,7 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
                   checked={cfgForm.restrict_to_owner}
                   onChange={(e) => {
                     setCfgForm({ ...cfgForm, restrict_to_owner: e.target.checked });
-                    setCfgDirty(true);
+                    markCfgDirty(true);
                   }}
                 />
                 <span>仅允许绑定主人与白名单用户触发</span>
@@ -532,7 +561,7 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
                 value={cfgForm.allowed_users_text}
                 onChange={(e) => {
                   setCfgForm({ ...cfgForm, allowed_users_text: e.target.value });
-                  setCfgDirty(true);
+                  markCfgDirty(true);
                 }}
                 placeholder="可选，留空仅允许扫码绑定本人使用"
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
@@ -577,6 +606,26 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
           </button>
           {showLogs && (
             <div className="mt-2 rounded-xl border border-slate-200 bg-slate-900 p-3 font-mono text-[11px] dark:border-slate-800 dark:bg-black/70">
+              <div className="mb-2 flex justify-end border-b border-slate-800 pb-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyToClipboard(status.logs.join('\n'));
+                    if (ok) {
+                      setLogsCopied(true);
+                      window.setTimeout(() => setLogsCopied(false), 1800);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[10px] text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                >
+                  {logsCopied ? (
+                    <Check className="h-3 w-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{logsCopied ? '已复制' : '复制日志'}</span>
+                </button>
+              </div>
               <div className="max-h-48 space-y-0.5 overflow-y-auto text-slate-200">
                 {status.logs.map((l, i) => (
                   <div key={i} className="whitespace-pre-wrap break-all">
@@ -596,7 +645,7 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
         onClose={() => setPickerOpen(false)}
         onSelect={(chosen) => {
           setCfgForm({ ...cfgForm, workspace: chosen });
-          setCfgDirty(true);
+          markCfgDirty(true);
           setPickerOpen(false);
         }}
       />

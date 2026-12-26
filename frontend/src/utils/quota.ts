@@ -105,8 +105,10 @@ export function getGroupShortName(group: QuotaGroup): string {
   return group.name.length > 12 ? `${group.name.slice(0, 12)}…` : group.name;
 }
 
-export function formatResetCountdown(iso?: string): string {
-  if (!iso) return '满额可用';
+export function formatResetCountdown(iso?: string, remainingPercent?: number): string {
+  if (!iso) {
+    return remainingPercent === undefined || remainingPercent >= 100 ? '满额可用' : '';
+  }
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return '';
   const diffMs = ts - Date.now();
@@ -172,7 +174,7 @@ export function formatGroupTooltip(group: QuotaGroup): string {
   });
   const lines = [group.name];
   for (const b of ordered) {
-    const reset = formatResetCountdown(b.reset_time);
+    const reset = formatResetCountdown(b.reset_time, b.remaining_percent);
     lines.push(
       `${getBucketShortLabel(b)}: 剩余 ${b.remaining_percent}%${reset ? ` (${reset})` : ''}`
     );

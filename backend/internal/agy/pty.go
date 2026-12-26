@@ -125,6 +125,8 @@ fi
 	}
 	defer cleanup()
 
+	conn.SetReadLimit(1 << 20)
+
 	var wsWriteMu sync.Mutex
 	writeWS := func(msgType int, data []byte) error {
 		wsWriteMu.Lock()
@@ -151,6 +153,8 @@ fi
 	}()
 	defer close(stopPing)
 
+	wsDone := make(chan struct{})
+
 	// PTY -> WebSocket
 	ptyDone := make(chan struct{})
 	go func() {
@@ -165,7 +169,11 @@ fi
 			}
 			if readErr != nil {
 				if readErr != io.EOF && !errors.Is(readErr, syscall.EIO) {
-					_ = writeWS(websocket.TextMessage, []byte(fmt.Sprintf("\r\n\x1b[31m[终端已退出: %v]\x1b[0m\r\n", readErr)))
+					select {
+					case <-wsDone:
+					default:
+						_ = writeWS(websocket.TextMessage, []byte(fmt.Sprintf("\r\n\x1b[31m[终端已退出: %v]\x1b[0m\r\n", readErr)))
+					}
 				}
 				return
 			}
@@ -173,7 +181,6 @@ fi
 	}()
 
 	// WebSocket -> PTY
-	wsDone := make(chan struct{})
 	go func() {
 		defer close(wsDone)
 		for {
@@ -204,6 +211,11 @@ fi
 	select {
 	case <-ptyDone:
 	case <-wsDone:
+	}
+
+	cleanup()
+	if opts.Mode == "login" || opts.Mode == "" || opts.Mode == "agy" {
+		m.InvalidateAuthCache()
 	}
 
 	return nil

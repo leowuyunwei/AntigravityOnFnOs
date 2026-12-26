@@ -27,6 +27,7 @@ type Manager struct {
 	client    *Client
 	bridge    *bridge
 
+	ctrlMu          sync.Mutex
 	mu              sync.Mutex
 	cfg             BotConfig
 	state           BotState
@@ -229,7 +230,13 @@ func (m *Manager) StartBackground() {
 }
 
 func (m *Manager) startLoop() {
-	m.stopLoop()
+	m.ctrlMu.Lock()
+	defer m.ctrlMu.Unlock()
+	m.startLoopLocked()
+}
+
+func (m *Manager) startLoopLocked() {
+	m.stopLoopLocked()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -247,6 +254,12 @@ func (m *Manager) startLoop() {
 }
 
 func (m *Manager) stopLoop() {
+	m.ctrlMu.Lock()
+	defer m.ctrlMu.Unlock()
+	m.stopLoopLocked()
+}
+
+func (m *Manager) stopLoopLocked() {
 	m.mu.Lock()
 	cancel := m.runCancel
 	done := m.runDone
@@ -412,6 +425,8 @@ func (m *Manager) Unbind() (Status, error) {
 	m.cfg.AccountID = ""
 	m.cfg.BaseURL = DefaultQRBaseURL
 	m.cfg.OwnerUserID = ""
+	m.cfg.RestrictToOwner = true
+	m.cfg.AllowedUsers = []string{}
 	m.cfg.ConnectedAt = ""
 	m.state.Conversations = make(map[string]string)
 	m.state.GetUpdatesBuf = ""

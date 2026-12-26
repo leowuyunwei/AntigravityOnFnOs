@@ -524,3 +524,28 @@ func TestLoginRateLimitIgnoresSpoofedXFFWhenUntrusted(t *testing.T) {
 		t.Fatalf("expected 429 after 10 failures despite spoofed XFF, got %d", resp.StatusCode)
 	}
 }
+
+func TestNonAdminForbiddenOnAuthSetupAndSkip(t *testing.T) {
+	srv := newTestServer(t)
+	srv.SetTrustGatewayHeaders(true)
+	t.Cleanup(srv.Close)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/auth/setup", `{"password":"new-password"}`},
+		{"/api/auth/skip", `{}`},
+	} {
+		resp := doUserReq(t, http.MethodPost, ts.URL+tc.path, nil, "1001", "bob", "false", tc.body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("non-admin POST %s expected 403, got %d", tc.path, resp.StatusCode)
+		}
+	}
+	if srv.authMgr.IsInitialized() || srv.authMgr.IsAuthDisabled() {
+		t.Fatalf("expected auth state unchanged after non-admin setup/skip attempts")
+	}
+}

@@ -25,6 +25,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || !password) return;
     setError('');
 
     if (!initialized) {
@@ -54,7 +55,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   };
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-gradient-to-br from-slate-50 via-white to-indigo-50/40 p-4 dark:from-slate-950 dark:via-slate-950 dark:to-indigo-950/30">
+    <div className="relative flex h-full w-full items-start justify-center overflow-y-auto bg-gradient-to-br from-slate-50 via-white to-indigo-50/40 p-4 sm:items-center dark:from-slate-950 dark:via-slate-950 dark:to-indigo-950/30">
       <div className="pointer-events-none absolute -top-24 -left-24 h-72 w-72 rounded-full bg-indigo-400/15 blur-3xl dark:bg-indigo-500/12" />
       <div className="pointer-events-none absolute -right-20 -bottom-24 h-80 w-80 rounded-full bg-sky-400/12 blur-3xl dark:bg-sky-500/10" />
       <button
@@ -66,7 +67,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         <span>{theme === 'light' ? '深色模式' : '浅色模式'}</span>
       </button>
 
-      <div className="ui-pop-in relative z-10 w-full max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-8 shadow-xl ring-1 ring-slate-900/5 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/90 dark:ring-white/5 dark:shadow-2xl">
+      <div className="ui-pop-in relative z-10 my-auto w-full max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-8 shadow-xl ring-1 ring-slate-900/5 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/90 dark:ring-white/5 dark:shadow-2xl">
         <div className="mb-6 flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-700 dark:bg-slate-800">
             <img src="./icon.png" alt="Antigravity" className="h-full w-full object-contain" />
@@ -102,6 +103,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <input
                 type={showPwd ? 'text' : 'password'}
                 autoFocus
+                autoComplete={initialized ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="请输入密码"
@@ -126,6 +128,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <div className="relative">
                 <input
                   type={showConfirm ? 'text' : 'password'}
+                  autoComplete="new-password"
                   value={confirm}
                   onChange={(e) => setConfirm(e.target.value)}
                   placeholder="请再次输入密码"
@@ -181,7 +184,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           )}
         </form>
         <div className="mt-5 text-center text-[11px] text-slate-400 dark:text-slate-500">
-          Antigravity for fnOS · v0.1.40
+          Antigravity for fnOS · v0.1.41
         </div>
       </div>
     </div>

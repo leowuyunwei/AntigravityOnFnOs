@@ -160,19 +160,31 @@ func (b *bridge) handleInbound(ctx context.Context, client *Client, msg InboundM
 		savedAttachments = b.downloadAttachments(turnCtx, sess.ID, msg.Attachments)
 	}
 
-	// Auto-title on first message.
-	if len(sess.Messages) == 0 && (sess.Title == "" || sess.Title == "新对话" || sess.Title == "[QQ] 新对话") {
-		titleSrc := text
+	// Auto-unarchive and auto-title on first message.
+	needUnarchive := sess.Archived
+	needTitle := len(sess.Messages) == 0 && (sess.Title == "" || sess.Title == "新对话" || sess.Title == "[QQ] 新对话")
+	titleSrc := ""
+	if needTitle {
+		titleSrc = text
 		if titleSrc == "" && len(savedAttachments) > 0 {
 			titleSrc = "附件: " + savedAttachments[0].Name
 		}
-		if titleSrc != "" {
-			if updated, err := b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) {
+		if titleSrc == "" {
+			needTitle = false
+		}
+	}
+	if needUnarchive || needTitle {
+		if updated, err := b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) {
+			if cur.Archived {
+				cur.Archived = false
+				cur.ArchivedAt = nil
+			}
+			if needTitle {
 				cur.Title = truncateString(titleSrc, 28)
 				cur.Channel = "qq"
-			}); err == nil {
-				sess = updated
 			}
+		}); err == nil {
+			sess = updated
 		}
 	}
 
@@ -203,7 +215,7 @@ func (b *bridge) handleInbound(ctx context.Context, client *Client, msg InboundM
 		}
 		effectivePrompt = sb.String()
 
-		uploadDir := b.uploadsBaseDir()
+		uploadDir := filepath.Join(b.uploadsBaseDir(), sanitizeFilename(sess.ID, 80))
 		hasDir := false
 		for _, d := range effectiveExtraDirs {
 			if d == uploadDir {
@@ -839,7 +851,7 @@ func (b *bridge) handleSlashCommand(ctx context.Context, client *Client, convKey
 		}
 		reply("已切换当前会话思考强度为：" + firstNonEmpty(effort, "默认"))
 
-	case "/permission", "/perm":
+	case "/permission", "/perm", "/mode":
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)
 		if err != nil {
 			reply("获取会话失败：" + err.Error())
@@ -961,10 +973,13 @@ func (b *bridge) downloadAttachments(ctx context.Context, sessionID string, inbo
 			origName = "qq_attachment" + ext
 		}
 
-		isImage := strings.HasPrefix(strings.ToLower(mimeType), "image/")
+		lowerMime := strings.ToLower(mimeType)
+		isImage := strings.HasPrefix(lowerMime, "image/") && !strings.Contains(lowerMime, "svg")
 		switch strings.ToLower(filepath.Ext(origName)) {
 		case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
 			isImage = true
+		case ".svg":
+			isImage = false
 		}
 
 		randBuf := make([]byte, 6)

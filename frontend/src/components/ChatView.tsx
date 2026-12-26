@@ -34,6 +34,10 @@ import {
   FileText,
   Zap,
   Slash,
+  Search,
+  ChevronUp,
+  Bookmark,
+  Trash2,
 } from 'lucide-react';
 import { api, apiUrl, HTTPError, streamSessionChat, subscribeSessionStream } from '../api/client';
 import type {
@@ -97,6 +101,83 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
   { cmd: '/codesearch', desc: '在工作区中快速检索代码', category: 'tools' },
   { cmd: '/permissions', desc: '查看当前权限与工具执行策略', category: 'tools' },
 ];
+
+const PROMPT_TEMPLATES_STORAGE_KEY = 'agy_prompt_templates_v1';
+
+interface PromptTemplate {
+  id: string;
+  title: string;
+  content: string;
+  builtin?: boolean;
+}
+
+const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
+  {
+    id: 'tpl-nas-audit',
+    title: 'NAS 目录排查',
+    content:
+      '请检查当前工作区的目录结构、磁盘占用与大文件分布，给出整理建议（先不要删除或移动任何文件）。',
+    builtin: true,
+  },
+  {
+    id: 'tpl-code-review',
+    title: '代码评审与风险排查',
+    content:
+      '请全面审查当前项目近期修改的代码，重点排查安全漏洞、并发竞态、边界条件和可维护性问题，并给出具体修复建议。',
+    builtin: true,
+  },
+  {
+    id: 'tpl-docker-compose',
+    title: 'Docker Compose 体检',
+    content:
+      '请检查当前目录中的 docker-compose / compose.yaml 配置，优化卷挂载、端口安全、健康检查与环境变量管理。',
+    builtin: true,
+  },
+  {
+    id: 'tpl-log-diagnose',
+    title: '日志报错诊断',
+    content:
+      '请分析我接下来提供的日志或错误信息，定位根因，按可能性从高到低列出排查步骤与修复方案。',
+    builtin: true,
+  },
+];
+
+function loadCustomPromptTemplates(): PromptTemplate[] {
+  try {
+    const raw = window.localStorage.getItem(PROMPT_TEMPLATES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is PromptTemplate =>
+          Boolean(
+            item &&
+              typeof item.id === 'string' &&
+              typeof item.title === 'string' &&
+              typeof item.content === 'string'
+          )
+      )
+      .map((item) => ({ id: item.id, title: item.title, content: item.content }));
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomPromptTemplates(list: PromptTemplate[]): void {
+  try {
+    window.localStorage.setItem(PROMPT_TEMPLATES_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function formatElapsed(sec: number): string {
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${String(s).padStart(2, '0')}s`;
+}
 
 function extractReactText(node: React.ReactNode): string {
   if (node === null || node === undefined || typeof node === 'boolean') return '';
@@ -290,6 +371,7 @@ interface ChatViewProps {
   usage?: AgyUsage | null;
   usageLoading?: boolean;
   isAdmin?: boolean;
+  searchTriggerNonce?: number;
   onRefreshModels: () => void;
   onRefreshUsage?: () => void;
   onRefreshStatus: () => void;
@@ -352,8 +434,18 @@ const ThinkingBlock: React.FC<{
         </span>
       </button>
       {open && (
-        <div className="border-t border-indigo-200/80 px-3 py-2.5 font-mono text-xs whitespace-pre-wrap text-slate-700 dark:border-indigo-500/15 dark:text-slate-300/90">
-          {thinking}
+        <div className="border-t border-indigo-200/80 px-3 py-2.5 dark:border-indigo-500/15">
+          <div className="mb-1.5 flex items-center justify-between text-[10px] text-indigo-600/80 dark:text-indigo-300/80">
+            <span className="font-mono tabular-nums">{thinking.length} 字</span>
+            <CopyButton
+              text={thinking}
+              title="复制思考过程"
+              className="text-indigo-600 hover:bg-indigo-100/80 hover:text-indigo-800 dark:text-indigo-300 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-100"
+            />
+          </div>
+          <div className="font-mono text-xs whitespace-pre-wrap text-slate-700 dark:text-slate-300/90">
+            {thinking}
+          </div>
         </div>
       )}
     </div>
@@ -444,6 +536,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   usage,
   usageLoading = false,
   isAdmin = true,
+  searchTriggerNonce = 0,
   onRefreshModels,
   onRefreshUsage,
   onRefreshStatus,
@@ -463,7 +556,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [draftMsg, setDraftMsg] = useState<ChatMessage | null>(null);
   const [pickerMode, setPickerMode] = useState<'workspace' | 'extra' | null>(null);
   const [scopedPickerOpen, setScopedPickerOpen] = useState(false);
-  const [openMenu, setOpenMenu] = useState<'plus' | 'model' | 'perm' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'plus' | 'model' | 'perm' | 'prompts' | null>(null);
+
+  // In-chat message search state
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const msgRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const lastSearchNonceRef = useRef<number>(searchTriggerNonce);
+
+  // Prompt templates library state (expert mode only)
+  const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>(loadCustomPromptTemplates);
+  const [addingTpl, setAddingTpl] = useState(false);
+  const [newTplTitle, setNewTplTitle] = useState('');
+  const [newTplContent, setNewTplContent] = useState('');
+
+  // Streaming elapsed timer state
+  const [streamElapsedSec, setStreamElapsedSec] = useState(0);
+  const streamStartedAtRef = useRef<number | null>(null);
+  const skipAttachmentClearForRef = useRef<string | null>(null);
 
   // Scoped folder A inline welcome onboarding state
   const [inlineRootName, setInlineRootName] = useState('');
@@ -873,14 +985,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setPendingPerms([]);
       setSubmittingPermId(null);
     }
-    setPendingAttachments([]);
-    setUploadError(null);
+    if (session?.id && skipAttachmentClearForRef.current === session.id) {
+      skipAttachmentClearForRef.current = null;
+    } else {
+      setPendingAttachments([]);
+      setUploadError(null);
+    }
     setOpenMenu(null);
     setLightboxImg(null);
     setEditingHeaderTitle(false);
     setHeaderTitleDraft('');
     setScopedPickerOpen(false);
     setPendingFolder(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setActiveMatchIdx(0);
     if (!session?.id) {
       setPendingNovicePreset('chat');
     }
@@ -915,6 +1034,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     userStoppedRef.current = false;
     setStopping(false);
     setReconnectingState(false);
+    const parsedStart = Date.parse(activeRun.started_at || '');
+    streamStartedAtRef.current = Number.isNaN(parsedStart) ? Date.now() : parsedStart;
+    setStreamElapsedSec(
+      Math.max(0, Math.floor((Date.now() - streamStartedAtRef.current) / 1000))
+    );
     setStreaming(true);
 
     const liveAssistant: ChatMessage = {
@@ -937,6 +1061,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
     })();
   }, [session?.id, session?.active_run?.run_id, session?.active_run?.status]);
+
+  useEffect(() => {
+    if (!streaming) {
+      streamStartedAtRef.current = null;
+      setStreamElapsedSec(0);
+      return;
+    }
+    if (streamStartedAtRef.current === null) {
+      const parsed = session?.active_run?.started_at
+        ? Date.parse(session.active_run.started_at)
+        : NaN;
+      streamStartedAtRef.current = Number.isNaN(parsed) ? Date.now() : parsed;
+    }
+    const update = () => {
+      if (streamStartedAtRef.current === null) return;
+      setStreamElapsedSec(
+        Math.max(0, Math.floor((Date.now() - streamStartedAtRef.current) / 1000))
+      );
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [streaming, session?.active_run?.started_at]);
 
   // Detach SSE listener on unmount without cancelling background tasks.
   useEffect(() => {
@@ -1116,11 +1263,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }) => {
     let target = session;
     if (!target) {
-      target = await onCreateSession(
-        patch.workspace_folder !== undefined
+      target = await onCreateSession({
+        ...(patch.workspace_folder !== undefined
           ? { workspaceFolder: patch.workspace_folder }
-          : undefined
-      );
+          : {}),
+        ...(isNovice ? { novicePreset: pendingNovicePreset } : {}),
+      });
       if (!target) return;
       if (patch.workspace_folder !== undefined) {
         const rest = { ...patch };
@@ -1144,13 +1292,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setUploadError(null);
     let active = session;
     if (!active) {
-      active = await onCreateSession(
-        isScoped ? { workspaceFolder: pendingFolder ?? '' } : undefined
-      );
+      skipAttachmentClearForRef.current = null;
+      active = await onCreateSession({
+        ...(isScoped ? { workspaceFolder: pendingFolder ?? '' } : {}),
+        ...(isNovice ? { novicePreset: pendingNovicePreset } : {}),
+      });
       if (!active) {
         setUploadError('无法创建会话以保存附件');
         return;
       }
+      skipAttachmentClearForRef.current = active.id;
     }
 
     setUploadingCount((c) => c + files.length);
@@ -1231,6 +1382,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     clearStopTimer();
     setReconnectingState(false);
     setStopping(false);
+    streamStartedAtRef.current = Date.now();
+    setStreamElapsedSec(0);
     setStreaming(true);
 
     const optimisticUser: ChatMessage = {
@@ -1409,6 +1562,97 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [messages, draftMsg]
   );
 
+  const searchMatches = useMemo(() => {
+    if (!searchOpen) return [] as string[];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [] as string[];
+    const ids: string[] = [];
+    for (const m of displayedMessages) {
+      const inContent = Boolean(m.content && m.content.toLowerCase().includes(q));
+      const inThinking = Boolean(m.thinking && m.thinking.toLowerCase().includes(q));
+      const inTools = Boolean(
+        m.tool_calls && m.tool_calls.some((tc) => (tc.name || '').toLowerCase().includes(q))
+      );
+      if (inContent || inThinking || inTools) {
+        ids.push(m.id);
+      }
+    }
+    return ids;
+  }, [searchOpen, searchQuery, displayedMessages]);
+
+  const searchMatchSet = useMemo(() => new Set(searchMatches), [searchMatches]);
+  const activeSearchMatchId =
+    searchOpen && searchMatches.length > 0
+      ? searchMatches[Math.min(activeMatchIdx, searchMatches.length - 1)]
+      : null;
+
+  useEffect(() => {
+    if (searchTriggerNonce === lastSearchNonceRef.current) return;
+    lastSearchNonceRef.current = searchTriggerNonce;
+    if (displayedMessages.length === 0) return;
+    setSearchOpen(true);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }, [searchTriggerNonce, displayedMessages.length]);
+
+  useEffect(() => {
+    if (activeMatchIdx >= searchMatches.length && searchMatches.length > 0) {
+      setActiveMatchIdx(0);
+    }
+  }, [searchMatches.length, activeMatchIdx]);
+
+  useEffect(() => {
+    if (!activeSearchMatchId) return;
+    const el = msgRefs.current.get(activeSearchMatchId);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [activeSearchMatchId]);
+
+  const handleOpenSearch = () => {
+    setSearchOpen(true);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  };
+
+  const handleStepMatch = (delta: number) => {
+    if (searchMatches.length === 0) return;
+    setActiveMatchIdx((cur) => (cur + delta + searchMatches.length) % searchMatches.length);
+  };
+
+  const handleInsertTemplate = (content: string) => {
+    setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${content}` : content));
+    setSlashDismissed(true);
+    setOpenMenu(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
+
+  const handleAddTemplate = (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newTplTitle.trim();
+    const content = newTplContent.trim();
+    if (!title || !content) return;
+    const next: PromptTemplate[] = [
+      ...customTemplates,
+      { id: `tpl-${Date.now()}`, title, content },
+    ];
+    setCustomTemplates(next);
+    saveCustomPromptTemplates(next);
+    setNewTplTitle('');
+    setNewTplContent('');
+    setAddingTpl(false);
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    const next = customTemplates.filter((t) => t.id !== id);
+    setCustomTemplates(next);
+    saveCustomPromptTemplates(next);
+  };
+
   const sessionTokenStats = useMemo(() => {
     let inputTok = 0;
     let outputTok = 0;
@@ -1454,7 +1698,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setInlineFolderErr('');
     if (!session) {
       setPendingFolder(folderName);
-      await onCreateSession({ workspaceFolder: folderName });
+      await onCreateSession({
+        workspaceFolder: folderName,
+        ...(isNovice ? { novicePreset: pendingNovicePreset } : {}),
+      });
     } else {
       await updateMeta({ workspace_folder: folderName });
     }
@@ -1483,11 +1730,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleExportMarkdown = () => {
     if (messages.length === 0) return;
     const title = session?.title || '新对话';
+    const modelLabel = isNovice
+      ? activeNovicePreset === 'work'
+        ? `Work 工作 (${novicePresets.work.resolvedLabel})`
+        : `Chat 对话 (${novicePresets.chat.resolvedLabel})`
+      : selectionDisplay.fullTitle;
     const lines: string[] = [
       `# ${title}`,
       '',
       `- 工作区：\`${isScoped ? workspaceLabel : workspace}\``,
-      `- 模型：${selectionDisplay.fullTitle}`,
+      `- 模型：${modelLabel}`,
       `- 导出时间：${new Date().toLocaleString()}`,
       '',
       '---',
@@ -1728,6 +1980,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {messages.length > 0 && (
               <button
                 type="button"
+                onClick={handleOpenSearch}
+                className={`flex shrink-0 items-center justify-center rounded-full border p-1.5 transition ${
+                  searchOpen
+                    ? 'border-indigo-400 bg-indigo-50 text-indigo-600 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-300'
+                    : 'border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300'
+                }`}
+                title="搜索当前对话消息 (Ctrl/⌘+Shift+F)"
+                aria-label="搜索当前对话消息"
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {messages.length > 0 && (
+              <button
+                type="button"
                 onClick={handleExportMarkdown}
                 className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
                 title="将当前对话导出为 Markdown 文件"
@@ -1751,6 +2019,74 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       </header>
+
+      {/* In-chat message search bar */}
+      {searchOpen && (
+        <div className="shrink-0 border-b border-slate-200 bg-white/95 px-3 py-2 sm:px-4 dark:border-slate-800 dark:bg-slate-900/95">
+          <div className="mx-auto flex max-w-4xl items-center gap-2">
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setActiveMatchIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleStepMatch(e.shiftKey ? -1 : 1);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSearchOpen(false);
+                  }
+                }}
+                placeholder="搜索当前对话内容、思考过程或工具名称..."
+                aria-label="搜索当前对话内容"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+              {searchQuery.trim()
+                ? searchMatches.length > 0
+                  ? `${Math.min(activeMatchIdx, searchMatches.length - 1) + 1} / ${searchMatches.length}`
+                  : '0 / 0'
+                : '—'}
+            </span>
+            <button
+              type="button"
+              disabled={searchMatches.length === 0}
+              onClick={() => handleStepMatch(-1)}
+              title="上一条 (Shift+Enter)"
+              aria-label="上一条匹配"
+              className="rounded-lg border border-slate-200 p-1 text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <ChevronUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={searchMatches.length === 0}
+              onClick={() => handleStepMatch(1)}
+              title="下一条 (Enter)"
+              aria-label="下一条匹配"
+              className="rounded-lg border border-slate-200 p-1 text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSearchOpen(false)}
+              title="关闭搜索 (Esc)"
+              aria-label="关闭搜索"
+              className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Archived session notice banner */}
       {session?.archived && (
@@ -1998,10 +2334,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ) : (
             displayedMessages.map((msg, msgIdx) => {
               const isStreamingMsg = msg.id.startsWith('stream-');
+              const isSearchMatch = searchMatchSet.has(msg.id);
+              const isActiveMatch = activeSearchMatchId === msg.id;
               return (
               <div
                 key={msg.id}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                ref={(el) => {
+                  if (el) {
+                    msgRefs.current.set(msg.id, el);
+                  } else {
+                    msgRefs.current.delete(msg.id);
+                  }
+                }}
+                className={`flex rounded-2xl transition-shadow ${
+                  msg.role === 'user' ? 'justify-end' : 'justify-start'
+                } ${
+                  isActiveMatch
+                    ? 'ring-2 ring-indigo-500 ring-offset-2 dark:ring-offset-slate-950'
+                    : isSearchMatch
+                      ? 'ring-1 ring-amber-400/70'
+                      : ''
+                }`}
               >
                 {msg.role === 'user' ? (
                   <div className="group relative max-w-[88%] space-y-2 rounded-2xl rounded-tr-sm bg-gradient-to-br from-indigo-600 to-indigo-500 px-3.5 py-2.5 text-sm text-white shadow-sm shadow-indigo-500/15 sm:max-w-[82%] sm:px-4">
@@ -2131,7 +2484,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <span className="ui-dot-bounce ui-dot-delay-1 h-1 w-1 rounded-full bg-current" />
                               <span className="ui-dot-bounce ui-dot-delay-2 h-1 w-1 rounded-full bg-current" />
                             </span>
-                            <span>正在生成回复...</span>
+                            <span>
+                              正在生成回复... · 已耗时 {formatElapsed(streamElapsedSec)}
+                            </span>
                           </div>
                         )}
                       </>
@@ -2142,7 +2497,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           <span className="ui-dot-bounce ui-dot-delay-1 h-1.5 w-1.5 rounded-full bg-current" />
                           <span className="ui-dot-bounce ui-dot-delay-2 h-1.5 w-1.5 rounded-full bg-current" />
                         </span>
-                        <span>Antigravity 正在思考与执行...</span>
+                        <span>
+                          Antigravity 正在思考与执行... · 已耗时 {formatElapsed(streamElapsedSec)}
+                        </span>
                       </div>
                     ) : null}
 
@@ -2578,6 +2935,125 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <div className="truncate text-[11px] text-slate-400">选择 Antigravity CLI 命令</div>
                   </div>
                 </button>
+
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                <button
+                  type="button"
+                  disabled={streaming}
+                  onClick={() => {
+                    setAddingTpl(false);
+                    setOpenMenu('prompts');
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800"
+                >
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400">
+                    <Bookmark className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-800 dark:text-slate-100">提示词模板</div>
+                    <div className="truncate text-[11px] text-slate-400">插入常用指令或自定义模板</div>
+                  </div>
+                </button>
+              </div>
+            )}
+
+            {/* Prompt Templates Library Popover — expert mode only */}
+            {!isNovice && openMenu === 'prompts' && (
+              <div className="ui-pop-in absolute bottom-full left-0 z-30 mb-2 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                <div className="mb-1.5 flex items-center justify-between px-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    <Bookmark className="h-3.5 w-3.5 text-amber-500" />
+                    <span>提示词模板</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setAddingTpl((v) => !v)}
+                      className="rounded-md px-2 py-0.5 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/15"
+                    >
+                      {addingTpl ? '取消' : '+ 新建模板'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOpenMenu(null)}
+                      aria-label="关闭模板菜单"
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {addingTpl && (
+                  <form
+                    onSubmit={handleAddTemplate}
+                    className="mb-2 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/70"
+                  >
+                    <input
+                      type="text"
+                      value={newTplTitle}
+                      onChange={(e) => setNewTplTitle(e.target.value)}
+                      placeholder="模板标题（如：排查内存占用）"
+                      maxLength={40}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    />
+                    <textarea
+                      rows={3}
+                      value={newTplContent}
+                      onChange={(e) => setNewTplContent(e.target.value)}
+                      placeholder="输入模板提示词内容..."
+                      className="w-full resize-none rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={!newTplTitle.trim() || !newTplContent.trim()}
+                        className="rounded-lg bg-indigo-600 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-indigo-500 disabled:opacity-40"
+                      >
+                        保存模板
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="max-h-64 space-y-1 overflow-y-auto pr-0.5">
+                  {[...DEFAULT_PROMPT_TEMPLATES, ...customTemplates].map((tpl) => (
+                    <div
+                      key={tpl.id}
+                      className="group flex items-start gap-1.5 rounded-xl border border-transparent p-2 transition hover:border-slate-200 hover:bg-slate-50 dark:hover:border-slate-800 dark:hover:bg-slate-800/60"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleInsertTemplate(tpl.content)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-100">
+                          <span className="truncate">{tpl.title}</span>
+                          {tpl.builtin && (
+                            <span className="shrink-0 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-normal text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                              内置
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                          {tpl.content}
+                        </div>
+                      </button>
+                      {!tpl.builtin && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTemplate(tpl.id)}
+                          title="删除模板"
+                          aria-label={`删除模板 ${tpl.title}`}
+                          className="shrink-0 rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-500/15"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

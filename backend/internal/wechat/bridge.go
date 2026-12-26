@@ -164,6 +164,40 @@ func (b *bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 		savedAttachments = b.downloadAttachments(turnCtx, sess.ID, msg.Attachments)
 	}
 
+	// Auto-unarchive and auto-title on first message.
+	needUnarchive := sess.Archived
+	needTitle := len(sess.Messages) == 0 && (sess.Title == "" || sess.Title == "新对话" || sess.Title == "微信附件对话")
+	titleSrc := ""
+	if needTitle {
+		titleSrc = strings.TrimSpace(text)
+		if titleSrc == "" && len(savedAttachments) > 0 {
+			titleSrc = "附件: " + savedAttachments[0].Name
+		}
+		if titleSrc == "" {
+			needTitle = false
+		} else {
+			titleSrc = strings.ReplaceAll(titleSrc, "\n", " ")
+			runes := []rune(titleSrc)
+			if len(runes) > 28 {
+				titleSrc = string(runes[:28]) + "…"
+			}
+		}
+	}
+	if needUnarchive || needTitle {
+		if updated, err := b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) {
+			if cur.Archived {
+				cur.Archived = false
+				cur.ArchivedAt = nil
+			}
+			if needTitle {
+				cur.Title = titleSrc
+				cur.Channel = "wechat"
+			}
+		}); err == nil {
+			sess = updated
+		}
+	}
+
 	_, _ = b.mgr.sessStore.AppendMessage(sess.ID, session.Message{
 		Role:        "user",
 		Content:     text,
@@ -190,7 +224,7 @@ func (b *bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 		}
 		effectivePrompt = sb.String()
 
-		uploadDir := b.uploadsBaseDir()
+		uploadDir := filepath.Join(b.uploadsBaseDir(), sess.ID)
 		hasDir := false
 		for _, d := range effectiveExtraDirs {
 			if d == uploadDir {
@@ -342,8 +376,30 @@ func (b *bridge) tryHandleApprovalReply(
 	}
 
 	if lower == "同意" || lower == "允许" || lower == "yes" || lower == "y" || lower == "ok" {
-		if len(ap.Options) > 0 {
-			chosen := ap.Options[0]
+		var chosen *agy.PermissionOption
+		for i := range ap.Options {
+			if strings.ToLower(ap.Options[i].Kind) == "allow_once" {
+				chosen = &ap.Options[i]
+				break
+			}
+		}
+		if chosen == nil {
+			for i := range ap.Options {
+				if strings.ToLower(ap.Options[i].Kind) == "allow_always" {
+					chosen = &ap.Options[i]
+					break
+				}
+			}
+		}
+		if chosen == nil {
+			for i := range ap.Options {
+				if !strings.HasPrefix(strings.ToLower(ap.Options[i].Kind), "reject") {
+					chosen = &ap.Options[i]
+					break
+				}
+			}
+		}
+		if chosen != nil {
 			_ = b.mgr.agyMgr.ResolvePermission(ap.SessionID, ap.RequestID, agy.PermissionDecision{OptionID: chosen.OptionID})
 			b.mu.Lock()
 			delete(b.approvals, convKey)

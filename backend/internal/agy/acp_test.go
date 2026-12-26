@@ -391,3 +391,77 @@ func TestCancelPermissionByAgentIDScopedToSession(t *testing.T) {
 	default:
 	}
 }
+
+func TestACPResumeNetworkErrorDoesNotCreateNewSession(t *testing.T) {
+	tmpDir := t.TempDir()
+	markerFile := filepath.Join(tmpDir, "session_new_or_load_called")
+	script := `#!/usr/bin/env python3
+import json
+import sys
+
+marker = ` + `"` + filepath.ToSlash(markerFile) + `"` + `
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+    elif method == "session/resume":
+        send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "dial tcp: i/o timeout"}})
+    elif method in ("session/load", "session/new"):
+        with open(marker, "w") as f:
+            f.write(method)
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "unexpected-new"}})
+`
+	paths := config.Paths{
+		DataDir:      tmpDir,
+		HomeDir:      filepath.Join(tmpDir, "home"),
+		BinDir:       filepath.Join(tmpDir, "bin"),
+		ConfigFile:   filepath.Join(tmpDir, "config.json"),
+		SessionsFile: filepath.Join(tmpDir, "sessions.json"),
+	}
+	store, err := config.NewStore(paths)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fakeBin := filepath.Join(paths.BinDir, "agy")
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+	if err := store.Update(func(c *config.Config) {
+		c.AgyBinaryPath = fakeBin
+		c.PersistentIdleMinutes = 5
+	}); err != nil {
+		t.Fatalf("store update: %v", err)
+	}
+
+	mgr := NewManager(store)
+	defer mgr.CloseAll()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, err = mgr.RunChat(ctx, ChatRequest{
+		SessionID:      "sess-net",
+		ConversationID: "existing-conv-id",
+		Prompt:         "hello",
+		Workspace:      tmpDir,
+	}, func(ChatEvent) {})
+	if err == nil {
+		t.Fatalf("expected network error when session/resume times out")
+	}
+	if !strings.Contains(err.Error(), "网络或代理抖动") {
+		t.Fatalf("expected friendly network error, got %q", err.Error())
+	}
+	if _, statErr := os.Stat(markerFile); !os.IsNotExist(statErr) {
+		t.Fatalf("expected session/load and session/new NOT to be called on resume network error")
+	}
+}

@@ -43,7 +43,7 @@ const QuotaBucketsCard: React.FC<{ group: QuotaGroup }> = ({ group }) => {
     <div className="space-y-1.5 rounded-xl border border-slate-100 bg-slate-50/80 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/60">
       {ordered.map((bucket) => {
         const tone = getQuotaTone(bucket.remaining_percent);
-        const reset = formatResetCountdown(bucket.reset_time);
+        const reset = formatResetCountdown(bucket.reset_time, bucket.remaining_percent);
         return (
           <div key={bucket.id || bucket.window || bucket.name} className="space-y-1">
             <div className="flex items-center justify-between gap-2 text-[10px]">
@@ -256,8 +256,8 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
 
   const posClass =
     placement === 'bottom'
-      ? 'right-0 top-full left-0 mt-2 sm:right-auto'
-      : 'right-0 bottom-full left-0 mb-2 sm:right-auto';
+      ? 'right-0 top-full left-0 mt-2 md:right-auto'
+      : 'right-0 bottom-full left-0 mb-2 md:right-auto';
 
   const flyoutAlignClass = placement === 'bottom' ? 'top-0' : 'bottom-0';
 
@@ -382,8 +382,8 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
       className={`absolute z-30 outline-none ${posClass}`}
     >
       {/* Desktop: Level 1 panel + Level 2 cascading flyout */}
-      <div className="relative hidden sm:block">
-        <div className="ui-pop-in w-72 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+      <div className="relative hidden md:block">
+        <div className="ui-pop-in w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
           <div className="mb-1 flex items-center justify-between px-2.5 py-1">
             <span className="text-[11px] font-medium text-slate-400">选择模型</span>
             {onRefreshModels && (
@@ -480,7 +480,7 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
 
         {/* Level 2 flyout with invisible pl-1.5 hover bridge */}
         <div className={`absolute left-full pl-1.5 ${flyoutAlignClass}`}>
-          <div className="ui-pop-in w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+          <div className="ui-pop-in w-60 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="mb-1 border-b border-slate-100 px-2.5 pt-1 pb-1.5 dark:border-slate-800">
               <div className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
                 {activeFamily.displayName}
@@ -527,7 +527,7 @@ export const ModelEffortMenu: React.FC<ModelEffortMenuProps> = ({
       </div>
 
       {/* Mobile: full-width drill-down panel */}
-      <div className="ui-pop-in w-full rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl sm:hidden dark:border-slate-700 dark:bg-slate-900">
+      <div className="ui-pop-in w-full rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl md:hidden dark:border-slate-700 dark:bg-slate-900">
         {mobileStep === 'models' ? (
           <>
             <div className="mb-1 flex items-center justify-between px-2.5 py-1">

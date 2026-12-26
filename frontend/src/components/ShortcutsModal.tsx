@@ -31,6 +31,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({
   const shortcuts: { keys: string[]; label: string }[] = [
     { keys: ['Ctrl / ⌘', 'Shift', 'N'], label: '新建对话' },
     { keys: ['Ctrl / ⌘', 'K'], label: '搜索历史会话' },
+    { keys: ['Ctrl / ⌘', 'Shift', 'F'], label: '在当前对话中搜索消息' },
     { keys: ['Ctrl / ⌘', '/'], label: '打开或关闭快捷键说明' },
     { keys: ['Enter'], label: '发送消息' },
     { keys: ['Shift', 'Enter'], label: '输入框内换行' },

@@ -54,6 +54,7 @@ export default function App() {
   const [usageLoading, setUsageLoading] = useState(false);
   const [scopedCreateOpen, setScopedCreateOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [searchTriggerNonce, setSearchTriggerNonce] = useState(0);
   const [toast, setToast] = useState<{
     message: string;
     actionLabel?: string;
@@ -98,6 +99,7 @@ export default function App() {
   const sessionFilterRef = useRef<'active' | 'archived'>('active');
   const prevTabRef = useRef<ActiveTab>(activeTab);
   const prevStatusTabRef = useRef<ActiveTab>(activeTab);
+  const skipNextTabRefreshRef = useRef(false);
   const selectSeqRef = useRef(0);
   const modelsCountRef = useRef(0);
   const modelsLoadingRef = useRef(false);
@@ -203,8 +205,11 @@ export default function App() {
       }
 
       if (sessList.sessions.length > 0) {
+        const seq = ++selectSeqRef.current;
         const first = await api.getSession(sessList.sessions[0].id);
-        setActiveSession(first);
+        if (selectSeqRef.current === seq) {
+          setActiveSession(first);
+        }
       } else {
         setActiveSession(null);
       }
@@ -270,6 +275,10 @@ export default function App() {
     prevTabRef.current = activeTab;
     if (!auth?.authenticated || activeTab !== 'chat' || prevTab === 'chat') return;
     void refreshSessionsList();
+    if (skipNextTabRefreshRef.current) {
+      skipNextTabRefreshRef.current = false;
+      return;
+    }
     const sid = activeSessionIdRef.current;
     if (sid) {
       const seq = ++selectSeqRef.current;
@@ -285,6 +294,11 @@ export default function App() {
   }, [auth?.authenticated, activeTab, refreshSessionsList]);
 
   const handleSelectSession = async (id: string) => {
+    activeSessionIdRef.current = id;
+    if (activeTab !== 'chat') {
+      skipNextTabRefreshRef.current = true;
+      setActiveTab('chat');
+    }
     const seq = ++selectSeqRef.current;
     try {
       const sess = await api.getSession(id);
@@ -365,6 +379,11 @@ export default function App() {
           sidebarSearchRef.current?.focus();
           sidebarSearchRef.current?.select();
         });
+      } else if (e.shiftKey && key === 'f') {
+        if (activeTab === 'chat') {
+          e.preventDefault();
+          setSearchTriggerNonce((n) => n + 1);
+        }
       } else if (!e.shiftKey && e.key === '/') {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
@@ -372,7 +391,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [auth?.authenticated, handleNewSession]);
+  }, [auth?.authenticated, activeTab, handleNewSession]);
 
   const handleRenameSession = async (id: string, title: string) => {
     try {
@@ -553,6 +572,8 @@ export default function App() {
     );
   }
 
+  const runningCount = sessions.filter((s) => s.running).length;
+
   const mobileTitle =
     activeTab === 'chat'
       ? activeSession?.title || 'Antigravity 对话'
@@ -604,10 +625,14 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         onSelectTab={(tab) => {
+          if (tab === 'terminal') {
+            setTermLaunch(null);
+          }
           setActiveTab(tab);
           setMobileMenuOpen(false);
         }}
         sessions={sessions}
+        runningCount={runningCount}
         activeSessionId={activeSession?.id || null}
         onSelectSession={(id) => {
           handleSelectSession(id);
@@ -651,6 +676,7 @@ export default function App() {
             usage={usage}
             usageLoading={usageLoading}
             isAdmin={isAdmin}
+            searchTriggerNonce={searchTriggerNonce}
             onRefreshModels={() => void refreshModels(true)}
             onRefreshUsage={() => void refreshUsage(true)}
             onRefreshStatus={async () => {

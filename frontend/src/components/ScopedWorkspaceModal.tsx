@@ -29,18 +29,31 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
   const [filterQuery, setFilterQuery] = useState('');
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const isBusy = creating || selecting !== null;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadFolders = async () => {
     setLoading(true);
     setError('');
     try {
       const resp = await api.listWorkspaceFolders();
+      if (!mountedRef.current) return;
       setRootName(resp.root_name || '我的工作区');
       setFolders(Array.isArray(resp.folders) ? resp.folders : []);
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : '暂时无法读取你的工作文件夹');
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -59,13 +72,13 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isBusy) {
         onClose();
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, isBusy]);
 
   const filteredFolders = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
@@ -99,6 +112,9 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
     try {
       const res = await api.createWorkspaceFolder(trimmed);
       setNewName('');
+      setFolders((prev) =>
+        prev.some((f) => f.name === res.folder.name) ? prev : [...prev, res.folder]
+      );
       await onSelectFolder(res.folder.name, res.label);
     } catch (err) {
       setError(err instanceof Error ? err.message : '新建文件夹失败，请换个名字试试');
@@ -110,7 +126,9 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70"
-      onClick={onClose}
+      onClick={() => {
+        if (!isBusy) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={mode === 'create' ? '新建对话并选择文件夹' : '切换工作文件夹'}

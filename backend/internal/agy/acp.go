@@ -21,7 +21,7 @@ import (
 const (
 	acpClientName    = "AntigravityOnFnOs"
 	acpClientTitle   = "Antigravity for fnOS"
-	acpClientVersion = "0.1.40"
+	acpClientVersion = "0.1.41"
 )
 
 type pendingPermission struct {
@@ -97,11 +97,12 @@ type acpWorker struct {
 	signature string
 	cwd       string
 
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	writeMu   sync.Mutex
-	stderrBuf strings.Builder
-	stderrMu  sync.Mutex
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	stdinClosed bool
+	writeMu     sync.Mutex
+	stderrBuf   strings.Builder
+	stderrMu    sync.Mutex
 
 	nextID     atomic.Int64
 	pendingMu  sync.Mutex
@@ -121,6 +122,7 @@ type acpWorker struct {
 
 	timerMu   sync.Mutex
 	idleTimer *time.Timer
+	inUse     bool
 	closed    bool
 	closeOnce sync.Once
 	eofCh     chan struct{}
@@ -209,6 +211,20 @@ func (w *acpWorker) needsOptionReset(model, effort string) bool {
 	return false
 }
 
+func (w *acpWorker) acquireForTurn() bool {
+	w.timerMu.Lock()
+	defer w.timerMu.Unlock()
+	if w.closed {
+		return false
+	}
+	if w.idleTimer != nil {
+		w.idleTimer.Stop()
+		w.idleTimer = nil
+	}
+	w.inUse = true
+	return true
+}
+
 func (w *acpWorker) stopIdleTimer() {
 	w.timerMu.Lock()
 	defer w.timerMu.Unlock()
@@ -221,6 +237,7 @@ func (w *acpWorker) stopIdleTimer() {
 func (w *acpWorker) resetIdleTimer(d time.Duration) {
 	w.timerMu.Lock()
 	defer w.timerMu.Unlock()
+	w.inUse = false
 	if w.closed || d <= 0 {
 		return
 	}
@@ -228,6 +245,12 @@ func (w *acpWorker) resetIdleTimer(d time.Duration) {
 		w.idleTimer.Stop()
 	}
 	w.idleTimer = time.AfterFunc(d, func() {
+		w.timerMu.Lock()
+		if w.inUse || w.closed {
+			w.timerMu.Unlock()
+			return
+		}
+		w.timerMu.Unlock()
 		w.Close()
 	})
 }
@@ -248,7 +271,12 @@ func (w *acpWorker) Close() {
 		}
 		w.timerMu.Unlock()
 
-		_ = w.stdin.Close()
+		w.writeMu.Lock()
+		if !w.stdinClosed {
+			w.stdinClosed = true
+			_ = w.stdin.Close()
+		}
+		w.writeMu.Unlock()
 
 		done := make(chan struct{})
 		go func() {
@@ -277,6 +305,9 @@ func (w *acpWorker) writeJSON(v any) error {
 	}
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
+	if w.stdinClosed {
+		return io.ErrClosedPipe
+	}
 	_, err = w.stdin.Write(append(data, '\n'))
 	return err
 }
@@ -398,9 +429,15 @@ func (w *acpWorker) readLoop(stdout io.Reader) {
 			if err := json.Unmarshal(env.ID, &numID); err == nil {
 				w.pendingMu.Lock()
 				ch, ok := w.pendingRPC[numID]
+				if ok {
+					delete(w.pendingRPC, numID)
+				}
 				w.pendingMu.Unlock()
 				if ok {
-					ch <- rpcResponse{result: env.Result, err: env.Error}
+					select {
+					case ch <- rpcResponse{result: env.Result, err: env.Error}:
+					default:
+					}
 				}
 			}
 			continue
@@ -980,6 +1017,7 @@ func (m *Manager) spawnACPWorker(ctx context.Context, sessionID, bin, cwd, sig s
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdin.Close()
+		_ = stdout.Close()
 		return nil, err
 	}
 
@@ -1063,12 +1101,11 @@ func (m *Manager) getOrSpawnACPWorker(ctx context.Context, req ChatRequest, bin,
 		m.acpPool.mu.Lock()
 		existing, ok := m.acpPool.workers[req.SessionID]
 		if ok {
-			if existing.isClosed() || existing.signature != sig || existing.needsOptionReset(req.Model, req.Effort) {
+			if existing.isClosed() || existing.signature != sig || existing.needsOptionReset(req.Model, req.Effort) || !existing.acquireForTurn() {
 				delete(m.acpPool.workers, req.SessionID)
 				m.acpPool.mu.Unlock()
 				existing.Close()
 			} else {
-				existing.stopIdleTimer()
 				m.acpPool.mu.Unlock()
 				return existing, nil
 			}
@@ -1083,6 +1120,7 @@ func (m *Manager) getOrSpawnACPWorker(ctx context.Context, req ChatRequest, bin,
 	}
 
 	if pooled && req.SessionID != "" {
+		w.acquireForTurn()
 		m.acpPool.mu.Lock()
 		if old, exists := m.acpPool.workers[req.SessionID]; exists && old != w {
 			go old.Close()
@@ -1115,6 +1153,10 @@ func (w *acpWorker) ensureACPSession(ctx context.Context, req ChatRequest, turn 
 			turn.res.ConversationID = w.acpSessionID
 			turn.emitSafe(ChatEvent{Type: "meta", ConversationID: w.acpSessionID})
 			return nil
+		} else if isACPNetworkError(err) {
+			return formatACPNetworkError(err)
+		} else if isACPAuthError(err) {
+			return formatACPAuthError(err)
 		}
 
 		turn.mu.Lock()
@@ -1134,6 +1176,10 @@ func (w *acpWorker) ensureACPSession(ctx context.Context, req ChatRequest, turn 
 			turn.res.ConversationID = w.acpSessionID
 			turn.emitSafe(ChatEvent{Type: "meta", ConversationID: w.acpSessionID})
 			return nil
+		} else if isACPNetworkError(err) {
+			return formatACPNetworkError(err)
+		} else if isACPAuthError(err) {
+			return formatACPAuthError(err)
 		}
 	}
 
@@ -1468,6 +1514,12 @@ func (m *Manager) runACPTurn(
 		},
 	})
 	close(promptDone)
+
+	w.activeMu.Lock()
+	if w.activeTurn == turn {
+		w.activeTurn = nil
+	}
+	w.activeMu.Unlock()
 
 	turn.mu.Lock()
 	res.Message.Content = turn.textBuilder.String()

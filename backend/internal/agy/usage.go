@@ -89,6 +89,9 @@ func (m *Manager) GetUsage(ctx context.Context, forceRefresh bool) UsageReport {
 		}
 	}
 
+	if forceRefresh {
+		m.usageGen++
+	}
 	call := &usageFetchCall{
 		done: make(chan struct{}),
 		bin:  bin,

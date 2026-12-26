@@ -30,6 +30,7 @@ type Manager struct {
 	qrClient   *QRClient
 	bridge     *bridge
 
+	ctrlMu              sync.Mutex
 	mu                  sync.Mutex
 	cfg                 BotConfig
 	state               BotState
@@ -98,7 +99,13 @@ func (m *Manager) Close() {
 
 // Start connects the QQ bot WebSocket gateway using the persisted credentials.
 func (m *Manager) Start() {
-	m.Stop()
+	m.ctrlMu.Lock()
+	defer m.ctrlMu.Unlock()
+	m.startLocked()
+}
+
+func (m *Manager) startLocked() {
+	m.stopLocked()
 
 	m.mu.Lock()
 	if m.cfg.AppID == "" || m.cfg.AppSecret == "" {
@@ -183,6 +190,12 @@ func (m *Manager) supportsInteractionCallback() bool {
 
 // Stop disconnects the active QQ bot WebSocket gateway.
 func (m *Manager) Stop() {
+	m.ctrlMu.Lock()
+	defer m.ctrlMu.Unlock()
+	m.stopLocked()
+}
+
+func (m *Manager) stopLocked() {
 	m.mu.Lock()
 	cancel := m.runCancel
 	done := m.runDone

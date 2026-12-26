@@ -330,6 +330,40 @@ func (b *bridge) handleMessage(ctx context.Context, msg *Message) {
 		savedAttachments = b.downloadAttachments(turnCtx, cfg.BotToken, sess.ID, msg)
 	}
 
+	// Auto-unarchive and auto-title on first message.
+	needUnarchive := sess.Archived
+	needTitle := len(sess.Messages) == 0 && (sess.Title == "" || sess.Title == "新对话" || sess.Title == "Telegram 附件对话")
+	titleSrc := ""
+	if needTitle {
+		titleSrc = strings.TrimSpace(text)
+		if titleSrc == "" && len(savedAttachments) > 0 {
+			titleSrc = "附件: " + savedAttachments[0].Name
+		}
+		if titleSrc == "" {
+			needTitle = false
+		} else {
+			titleSrc = strings.ReplaceAll(titleSrc, "\n", " ")
+			runes := []rune(titleSrc)
+			if len(runes) > 28 {
+				titleSrc = string(runes[:28]) + "…"
+			}
+		}
+	}
+	if needUnarchive || needTitle {
+		if updated, err := b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) {
+			if cur.Archived {
+				cur.Archived = false
+				cur.ArchivedAt = nil
+			}
+			if needTitle {
+				cur.Title = titleSrc
+				cur.Channel = "telegram"
+			}
+		}); err == nil {
+			sess = updated
+		}
+	}
+
 	_, _ = b.mgr.sessStore.AppendMessage(sess.ID, session.Message{
 		Role:        "user",
 		Content:     text,
@@ -356,7 +390,7 @@ func (b *bridge) handleMessage(ctx context.Context, msg *Message) {
 		}
 		effectivePrompt = sb.String()
 
-		uploadDir := b.uploadsBaseDir()
+		uploadDir := filepath.Join(b.uploadsBaseDir(), sess.ID)
 		hasDir := false
 		for _, d := range effectiveExtraDirs {
 			if d == uploadDir {
@@ -761,6 +795,9 @@ func (b *bridge) downloadAttachments(ctx context.Context, token, sessionID strin
 				if mimeType == "" {
 					mimeType = "application/octet-stream"
 				}
+				lowerMime := strings.ToLower(mimeType)
+				ext := strings.ToLower(filepath.Ext(name))
+				isImage := strings.HasPrefix(lowerMime, "image/") && !strings.Contains(lowerMime, "svg") && ext != ".svg"
 				out = append(out, session.Attachment{
 					ID:       id,
 					Name:     name,
@@ -768,7 +805,7 @@ func (b *bridge) downloadAttachments(ctx context.Context, token, sessionID strin
 					URL:      fmt.Sprintf("/api/uploads/%s/%s", sessionID, filepath.Base(fullPath)),
 					MimeType: mimeType,
 					Size:     int64(len(data)),
-					IsImage:  strings.HasPrefix(mimeType, "image/"),
+					IsImage:  isImage,
 				})
 			}
 		}
