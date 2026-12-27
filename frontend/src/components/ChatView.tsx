@@ -1565,7 +1565,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const extraDirs = session?.extra_dirs || [];
   const model = session?.model ?? settings?.default_model ?? '';
   const effort = session?.effort ?? settings?.default_effort ?? '';
-  const permMode = session?.permission_mode || settings?.default_permission_mode || 'default';
+  const permMode =
+    session?.permission_mode ||
+    (settings?.auto_approve ? 'auto-safe' : settings?.default_permission_mode) ||
+    'default';
   const idleMinutes = settings?.persistent_idle_minutes ?? 10;
   const isWarm = Boolean(session?.id && agyStatus?.warm_sessions?.includes(session.id));
 

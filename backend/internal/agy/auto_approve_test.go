@@ -2,6 +2,7 @@ package agy
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -89,6 +90,8 @@ func TestEvaluateSafeAutoApproveFilesAndScopedRoot(t *testing.T) {
 	workspace := filepath.Join(scopedRoot, "photos")
 	dataDir := filepath.Join(tmpRoot, "appdata")
 	uploadDir := filepath.Join(dataDir, "uploads", "sess-1")
+	_ = os.MkdirAll(workspace, 0o755)
+	_ = os.MkdirAll(uploadDir, 0o755)
 
 	cases := []struct {
 		name      string
@@ -199,6 +202,28 @@ func TestEvaluateSafeAutoApproveFilesAndScopedRoot(t *testing.T) {
 				Workspace:  workspace,
 				ScopedRoot: scopedRoot,
 				DataDir:    dataDir,
+			},
+			wantAllow: false,
+		},
+		{
+			name: "scoped write /tmp blocked",
+			in: safeApproveInput{
+				Kind:       "write",
+				Workspace:  workspace,
+				ScopedRoot: scopedRoot,
+				DataDir:    dataDir,
+				Locations:  []string{"/tmp/outside.txt"},
+			},
+			wantAllow: false,
+		},
+		{
+			name: "scoped rm traversal blocked",
+			in: safeApproveInput{
+				Kind:       "execute",
+				Workspace:  workspace,
+				ScopedRoot: scopedRoot,
+				DataDir:    dataDir,
+				RawInput:   json.RawMessage(`{"command":"rm -f ../../escape.txt"}`),
 			},
 			wantAllow: false,
 		},

@@ -331,7 +331,9 @@ export default function App() {
             : {
                 model: settings?.default_model,
                 effort: settings?.default_effort,
-                permission_mode: settings?.default_permission_mode,
+                permission_mode: settings?.auto_approve
+                  ? 'auto-safe'
+                  : settings?.default_permission_mode,
               }),
         });
         if (selectSeqRef.current === seq) {

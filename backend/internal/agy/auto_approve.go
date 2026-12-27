@@ -898,7 +898,6 @@ func scopedAllowedRoots(in safeApproveInput) []string {
 			roots = append(roots, d)
 		}
 	}
-	roots = append(roots, "/tmp")
 	return roots
 }
 
