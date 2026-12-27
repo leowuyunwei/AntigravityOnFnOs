@@ -1466,17 +1466,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </table>
         </div>
       ),
-      img: ({ src, alt, ...props }: React.ComponentPropsWithoutRef<'img'>) =>
-        src ? (
+      img: ({ src, alt, ...props }: React.ComponentPropsWithoutRef<'img'>) => {
+        const imgSrc = typeof src === 'string' ? src : '';
+        if (!imgSrc) return null;
+        return (
           <img
-            src={src}
+            src={imgSrc}
             alt={alt || '图片'}
-            onClick={() => setLightboxImg({ url: src, name: alt || '图片' })}
+            onClick={() => setLightboxImg({ url: imgSrc, name: alt || '图片' })}
             title="点击放大预览"
             className="my-2.5 max-h-80 max-w-full cursor-zoom-in rounded-xl border border-slate-200 object-contain shadow-2xs transition hover:opacity-95 dark:border-slate-700/80"
             {...props}
           />
-        ) : null,
+        );
+      },
       a: ({
         href,
         children,
