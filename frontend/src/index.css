@@ -176,6 +176,24 @@
   text-align: left;
 }
 
+.chat-markdown div > table th:first-child,
+.chat-markdown div > table td:first-child {
+  border-left: 0;
+}
+
+.chat-markdown div > table th:last-child,
+.chat-markdown div > table td:last-child {
+  border-right: 0;
+}
+
+.chat-markdown div > table thead tr:first-child th {
+  border-top: 0;
+}
+
+.chat-markdown div > table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
 .dark .chat-markdown th,
 .dark .chat-markdown td {
   border-color: rgba(148, 163, 184, 0.2);

@@ -50,6 +50,7 @@ import type {
   ChatRunSnapshot,
   ChatSSEEvent,
   ChatSession,
+  CurrentUser,
   ModelOption,
   PermissionRequest,
   ScopedFolder,
@@ -180,6 +181,84 @@ function formatElapsed(sec: number): string {
   return `${m}m ${String(s).padStart(2, '0')}s`;
 }
 
+function getTimeGreeting(): string {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 9) return '早上好';
+  if (h >= 9 && h < 12) return '上午好';
+  if (h >= 12 && h < 14) return '中午好';
+  if (h >= 14 && h < 18) return '下午好';
+  return '晚上好';
+}
+
+function formatChineseElapsed(sec: number): string {
+  if (sec < 60) return `${sec} 秒`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m} 分 ${s} 秒`;
+}
+
+function describeNoviceActivity(
+  msg: ChatMessage,
+  stopping: boolean
+): { text: string; completedCount: number; hasRunningTool: boolean } {
+  const tools = msg.tool_calls || [];
+  let completedCount = 0;
+  let activeTool: ToolCall | null = null;
+  for (const tc of tools) {
+    if (tc.status === 'completed') completedCount += 1;
+    if (tc.status === 'running') activeTool = tc;
+  }
+  if (stopping) {
+    return { text: '正在停止当前任务…', completedCount, hasRunningTool: Boolean(activeTool) };
+  }
+  if (activeTool) {
+    const name = (activeTool.name || '').toLowerCase();
+    let text = '正在处理你的请求…';
+    if (/read|view|cat|list|ls|glob|stat|dir/.test(name)) {
+      text = '正在查看文件与资料…';
+    } else if (/search|grep|find|web|fetch|browse|query/.test(name)) {
+      text = '正在查找相关信息…';
+    } else if (/write|edit|patch|create|save|mkdir|move|mv|cp|copy|rename|delete|rm|remove/.test(name)) {
+      text = '正在整理并更新文件…';
+    } else if (/run|exec|bash|sh|cmd|command|shell|terminal|python|script/.test(name)) {
+      text = '正在后台处理任务…';
+    } else if (/agent|subagent|task|plan|swarm/.test(name)) {
+      text = '正在拆解并处理步骤…';
+    }
+    return { text, completedCount, hasRunningTool: true };
+  }
+  if (msg.thinking && !msg.content) {
+    return { text: '正在构思回答…', completedCount, hasRunningTool: false };
+  }
+  if (!msg.content) {
+    return { text: '正在准备回复…', completedCount, hasRunningTool: false };
+  }
+  return { text: '正在回复…', completedCount, hasRunningTool: false };
+}
+
+function formatPermissionKindLabel(kind?: string): string {
+  switch ((kind || '').toLowerCase()) {
+    case 'execute':
+      return '执行命令';
+    case 'delete':
+      return '删除文件';
+    case 'edit':
+      return '编辑文件';
+    case 'write':
+      return '写入文件';
+    case 'move':
+      return '移动文件';
+    case 'read':
+      return '读取文件';
+    case 'search':
+      return '检索内容';
+    case 'fetch':
+      return '网络请求';
+    default:
+      return kind || '';
+  }
+}
+
 function extractReactText(node: React.ReactNode): string {
   if (node === null || node === undefined || typeof node === 'boolean') return '';
   if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -286,13 +365,21 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const langMatch = /language-([^\s]+)/i.exec(className);
   const lang = langMatch ? langMatch[1] : '';
   const rawCode = extractReactText(childEl ? childEl.props.children : children).replace(/\n$/, '');
+  const lineCount = rawCode ? rawCode.split('\n').length : 0;
 
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-100/90 dark:border-slate-700/80 dark:bg-[#0b1120]">
       <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-200/50 px-3 py-1.5 dark:border-slate-800/80 dark:bg-slate-900/80">
-        <span className="truncate font-mono text-[10px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-          {lang || 'code'}
-        </span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-mono text-[10px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {lang || 'code'}
+          </span>
+          {lineCount >= 10 && (
+            <span className="shrink-0 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 tabular-nums dark:bg-slate-800 dark:text-slate-400">
+              {lineCount} 行
+            </span>
+          )}
+        </div>
         <CopyButton
           text={rawCode}
           title="复制代码"
@@ -380,6 +467,7 @@ interface ChatViewProps {
   usage?: AgyUsage | null;
   usageLoading?: boolean;
   isAdmin?: boolean;
+  currentUser?: CurrentUser | null;
   searchTriggerNonce?: number;
   onRefreshModels: () => void;
   onRefreshUsage?: () => void;
@@ -537,6 +625,217 @@ const ToolCallCard: React.FC<{ tool: ToolCall }> = ({ tool }) => {
   );
 };
 
+const ToolCallsGroup: React.FC<{
+  toolCalls: ToolCall[];
+  isStreaming?: boolean;
+}> = ({ toolCalls, isStreaming = false }) => {
+  const [open, setOpen] = useState(false);
+
+  if (toolCalls.length === 0) return null;
+  if (toolCalls.length <= 2) {
+    return (
+      <div className="mb-3 space-y-2">
+        {toolCalls.map((tc) => (
+          <ToolCallCard key={tc.id} tool={tc} />
+        ))}
+      </div>
+    );
+  }
+
+  let completedCount = 0;
+  let errorCount = 0;
+  let runningCount = 0;
+  let activeTool: ToolCall | null = null;
+  for (const tc of toolCalls) {
+    if (tc.status === 'running') {
+      runningCount += 1;
+      activeTool = tc;
+    } else if (tc.status === 'error') {
+      errorCount += 1;
+    } else {
+      completedCount += 1;
+    }
+  }
+  const hasRunning = runningCount > 0 || (isStreaming && completedCount + errorCount < toolCalls.length);
+  const activePreview = activeTool ? summarizeToolInput(activeTool.input) : '';
+
+  return (
+    <div className="mb-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/80 text-xs dark:border-slate-700/80 dark:bg-slate-950/60">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left transition hover:bg-slate-100/80 dark:hover:bg-slate-800/60"
+      >
+        {hasRunning ? (
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-500 dark:text-amber-400" />
+        ) : errorCount > 0 ? (
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500 dark:text-rose-400" />
+        ) : (
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+        )}
+        <span className="min-w-0 truncate font-medium text-slate-800 dark:text-slate-200">
+          {hasRunning
+            ? `正在执行操作 · 已完成 ${completedCount}/${toolCalls.length} 步`
+            : `已完成 ${toolCalls.length} 项操作`}
+        </span>
+        {errorCount > 0 && (
+          <span className="shrink-0 rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+            {errorCount} 项异常
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <span>{open ? '收起' : '查看明细'}</span>
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5" />
+          )}
+        </span>
+      </button>
+
+      {!open && activeTool && (
+        <div className="flex items-center gap-1.5 border-t border-slate-200/70 bg-white/70 px-3 py-1.5 font-mono text-[11px] text-slate-500 dark:border-slate-800/80 dark:bg-slate-900/50 dark:text-slate-400">
+          <Wrench className="h-3 w-3 shrink-0 text-amber-500 dark:text-amber-400" />
+          <span className="shrink-0 font-medium text-slate-700 dark:text-slate-300">
+            {activeTool.name || 'Tool'}
+          </span>
+          {activePreview && <span className="min-w-0 truncate">{activePreview}</span>}
+        </div>
+      )}
+
+      {open && (
+        <div className="max-h-96 space-y-2 overflow-y-auto border-t border-slate-200/80 p-2.5 dark:border-slate-800">
+          {toolCalls.map((tc) => (
+            <ToolCallCard key={tc.id} tool={tc} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const PermissionCard: React.FC<{
+  perm: PermissionRequest;
+  isNovice: boolean;
+  busy: boolean;
+  onDecide: (perm: PermissionRequest, optionId?: string, cancelled?: boolean) => void;
+}> = ({ perm, isNovice, busy, onDecide }) => {
+  const [detailsOpen, setDetailsOpen] = useState(!isNovice);
+  const kindLabel = formatPermissionKindLabel(perm.kind);
+
+  return (
+    <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/90 p-4 shadow-sm dark:border-amber-500/50 dark:bg-amber-950/30">
+      <div className="flex items-start gap-2.5">
+        <Shield className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+              {isNovice ? '需要你的确认' : '请求操作权限确认'}
+            </span>
+            {kindLabel && (
+              <span
+                className={`rounded-md bg-amber-200/70 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:bg-amber-500/20 dark:text-amber-300 ${
+                  isNovice ? '' : 'font-mono'
+                }`}
+              >
+                {kindLabel}
+              </span>
+            )}
+          </div>
+          {isNovice && perm.reason ? (
+            <>
+              <div className="mt-1.5 flex items-start gap-1.5 rounded-xl border border-amber-300/80 bg-amber-100/80 px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{perm.reason}</span>
+              </div>
+              <div className="mt-1.5 text-xs text-slate-700 dark:text-slate-300">
+                {perm.title}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mt-1 text-xs font-medium text-slate-900 dark:text-slate-100">
+                {perm.title}
+              </div>
+              {perm.reason && (
+                <div className="mt-1.5 flex items-start gap-1.5 rounded-xl border border-amber-300/80 bg-amber-100/80 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>安全自动批准已拦截：{perm.reason}</span>
+                </div>
+              )}
+            </>
+          )}
+          {perm.input && (
+            isNovice ? (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => setDetailsOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-medium text-amber-800 transition hover:bg-amber-200/60 dark:text-amber-300 dark:hover:bg-amber-500/20"
+                >
+                  {detailsOpen ? (
+                    <ChevronDown className="h-3 w-3" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" />
+                  )}
+                  <span>{detailsOpen ? '收起详情' : '查看操作详情'}</span>
+                </button>
+                {detailsOpen && (
+                  <pre className="mt-1.5 max-h-40 overflow-auto rounded-xl border border-amber-200/80 bg-white/90 p-2.5 font-mono text-[11px] whitespace-pre-wrap text-slate-800 dark:border-amber-500/20 dark:bg-slate-950/80 dark:text-slate-200">
+                    {perm.input}
+                  </pre>
+                )}
+              </div>
+            ) : (
+              <pre className="mt-2 max-h-40 overflow-auto rounded-xl border border-amber-200/80 bg-white/90 p-2.5 font-mono text-[11px] whitespace-pre-wrap text-slate-800 dark:border-amber-500/20 dark:bg-slate-950/80 dark:text-slate-200">
+                {perm.input}
+              </pre>
+            )
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {perm.options && perm.options.length > 0 ? (
+              perm.options.map((opt) => {
+                const isAllowOnce = opt.kind === 'allow_once';
+                const isAllowAlways = opt.kind === 'allow_always';
+                const isReject =
+                  opt.kind === 'reject_once' || opt.kind === 'reject_always';
+                const btnClass = isAllowOnce
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                  : isAllowAlways
+                    ? 'bg-indigo-600 text-white hover:bg-indigo-500'
+                    : isReject
+                      ? 'border border-rose-300 bg-white text-rose-700 hover:bg-rose-50 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-500/10'
+                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200';
+                return (
+                  <button
+                    key={opt.option_id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onDecide(perm, opt.option_id, false)}
+                    className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${btnClass}`}
+                  >
+                    {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>{opt.name || opt.option_id}</span>
+                  </button>
+                );
+              })
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onDecide(perm, undefined, true)}
+                className="rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-300"
+              >
+                取消 / 拒绝
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const ChatView: React.FC<ChatViewProps> = ({
   session,
   settings,
@@ -545,6 +844,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   usage,
   usageLoading = false,
   isAdmin = true,
+  currentUser,
   searchTriggerNonce = 0,
   onRefreshModels,
   onRefreshUsage,
@@ -1166,6 +1466,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </table>
         </div>
       ),
+      img: ({ src, alt, ...props }: React.ComponentPropsWithoutRef<'img'>) =>
+        src ? (
+          <img
+            src={src}
+            alt={alt || '图片'}
+            onClick={() => setLightboxImg({ url: src, name: alt || '图片' })}
+            title="点击放大预览"
+            className="my-2.5 max-h-80 max-w-full cursor-zoom-in rounded-xl border border-slate-200 object-contain shadow-2xs transition hover:opacity-95 dark:border-slate-700/80"
+            {...props}
+          />
+        ) : null,
       a: ({
         href,
         children,
@@ -1585,6 +1896,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const ids: string[] = [];
     for (const m of displayedMessages) {
       const inContent = Boolean(m.content && m.content.toLowerCase().includes(q));
+      if (isNovice) {
+        const inAttachments = Boolean(
+          m.attachments && m.attachments.some((a) => (a.name || '').toLowerCase().includes(q))
+        );
+        if (inContent || inAttachments) {
+          ids.push(m.id);
+        }
+        continue;
+      }
       const inThinking = Boolean(m.thinking && m.thinking.toLowerCase().includes(q));
       const inTools = Boolean(
         m.tool_calls && m.tool_calls.some((tc) => (tc.name || '').toLowerCase().includes(q))
@@ -1594,7 +1914,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
     }
     return ids;
-  }, [searchOpen, searchQuery, displayedMessages]);
+  }, [searchOpen, searchQuery, displayedMessages, isNovice]);
 
   const searchMatchSet = useMemo(() => new Set(searchMatches), [searchMatches]);
   const activeSearchMatchId =
@@ -1856,10 +2176,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [permMode]
   );
 
+  const hasMobileHeaderActions =
+    !isNovice ||
+    Boolean(session && !session.archived && onPinSession) ||
+    messages.length > 0 ||
+    isAdmin;
+
   return (
     <div className="flex h-full flex-col bg-slate-50 dark:bg-slate-950">
       {/* Slim single-row top status bar */}
-      <header className="shrink-0 border-b border-slate-200/80 bg-white/90 px-3 py-2 backdrop-blur sm:px-4 dark:border-slate-800/80 dark:bg-slate-900/80">
+      <header
+        className={`shrink-0 border-b border-slate-200/80 bg-white/90 px-3 py-2 backdrop-blur sm:px-4 dark:border-slate-800/80 dark:bg-slate-900/80 ${
+          hasMobileHeaderActions ? '' : 'hidden lg:block'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2">
           {/* Session title (desktop only; mobile already displays title in App top bar) */}
           <div className="group hidden min-w-0 items-center gap-2 lg:flex">
@@ -2059,7 +2389,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     setSearchOpen(false);
                   }
                 }}
-                placeholder="搜索当前对话内容、思考过程或工具名称..."
+                placeholder={
+                  isNovice
+                    ? '搜索当前对话内容...'
+                    : '搜索当前对话内容、思考过程或工具名称...'
+                }
                 aria-label="搜索当前对话内容"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
@@ -2128,7 +2462,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 sm:px-4 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-400" />
-            {!agyStatus.installed ? (
+            {!isAdmin ? (
+              <span>AI 助手正在初始化或尚未就绪，请联系 NAS 管理员完成配置。</span>
+            ) : !agyStatus.installed ? (
               <span>尚未检测到 Antigravity CLI (`agy`)，请先前往设置中心一键安装。</span>
             ) : (
               <span>尚未检测到登录凭据，请先在「内置 Web 终端」中运行一次 `agy` 完成 OAuth 登录。</span>
@@ -2173,17 +2509,58 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               </div>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                开始与 Antigravity 对话
+                {currentUser?.username
+                  ? `${getTimeGreeting()}，${currentUser.username}`
+                  : `${getTimeGreeting()}，开始与 Antigravity 对话`}
               </h2>
               <p className="mt-1.5 max-w-md text-xs text-slate-500 dark:text-slate-400">
                 {isNovice
                   ? isScoped
-                    ? '先选一个文件夹，日常聊天用 Chat，处理复杂任务切到 Work'
-                    : '日常聊天用 Chat 更快更省额度，整理文档或复杂任务切到 Work'
+                    ? '选一个文件夹就能开始聊天或整理资料'
+                    : '有什么想聊的或要帮忙的，直接告诉我即可'
                   : isScoped
                     ? '选择或新建一个文件夹，告诉我你想做什么即可开始'
                     : '直接提问、分析代码、处理 NAS 文件或输入 / 呼出快捷命令'}
               </p>
+
+              {isNovice && (
+                <div className="mt-4 grid w-full max-w-md grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectNovicePreset('chat')}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition ${
+                      activeNovicePreset === 'chat'
+                        ? 'border-indigo-400 bg-indigo-50/80 text-indigo-800 shadow-2xs dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300'
+                    }`}
+                  >
+                    <MessageCircle className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold">Chat 对话</div>
+                      <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                        日常轻松问答
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectNovicePreset('work')}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition ${
+                      activeNovicePreset === 'work'
+                        ? 'border-indigo-400 bg-indigo-50/80 text-indigo-800 shadow-2xs dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300'
+                    }`}
+                  >
+                    <Briefcase className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold">Work 工作</div>
+                      <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                        整理文件与复杂任务
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
 
               {isScoped && (
                 <div className="mt-5 w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs dark:border-slate-800 dark:bg-slate-900/80">
@@ -2309,28 +2686,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
                       },
                     ]
-                  : [
-                      {
-                        text: '总结当前工作区目录的结构和主要文件',
-                        icon: <FolderOpen className="h-3.5 w-3.5" />,
-                        tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
-                      },
-                      {
-                        text: '检查当前目录的 Git 状态与最近提交记录',
-                        icon: <Zap className="h-3.5 w-3.5" />,
-                        tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
-                      },
-                      {
-                        text: '帮我写一个自动整理当前目录文件的脚本',
-                        icon: <Sparkles className="h-3.5 w-3.5" />,
-                        tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
-                      },
-                      {
-                        text: '分析当前项目中的配置文件并给出优化建议',
-                        icon: <FileText className="h-3.5 w-3.5" />,
-                        tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
-                      },
-                    ]
+                  : isNovice
+                    ? [
+                        {
+                          text: '帮我写一份详细的周末旅行计划',
+                          icon: <Sparkles className="h-3.5 w-3.5" />,
+                          tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
+                        },
+                        {
+                          text: '把我的零散笔记整理成清晰的待办清单',
+                          icon: <FileText className="h-3.5 w-3.5" />,
+                          tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
+                        },
+                        {
+                          text: '推荐几道简单好吃的快手家常菜谱',
+                          icon: <Zap className="h-3.5 w-3.5" />,
+                          tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+                        },
+                        {
+                          text: '帮我把一段长文字总结成几个核心要点',
+                          icon: <MessageCircle className="h-3.5 w-3.5" />,
+                          tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+                        },
+                      ]
+                    : [
+                        {
+                          text: '总结当前工作区目录的结构和主要文件',
+                          icon: <FolderOpen className="h-3.5 w-3.5" />,
+                          tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+                        },
+                        {
+                          text: '检查当前目录的 Git 状态与最近提交记录',
+                          icon: <Zap className="h-3.5 w-3.5" />,
+                          tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+                        },
+                        {
+                          text: '帮我写一个自动整理当前目录文件的脚本',
+                          icon: <Sparkles className="h-3.5 w-3.5" />,
+                          tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
+                        },
+                        {
+                          text: '分析当前项目中的配置文件并给出优化建议',
+                          icon: <FileText className="h-3.5 w-3.5" />,
+                          tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
+                        },
+                      ]
                 ).map((sample) => (
                   <button
                     key={sample.text}
@@ -2466,7 +2866,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           : 'border-slate-200 dark:border-slate-800/90'
                       }`}
                     >
-                    {msg.thinking && (
+                    {!isNovice && msg.thinking && (
                       <ThinkingBlock
                         thinking={msg.thinking}
                         isStreaming={isStreamingMsg}
@@ -2474,50 +2874,111 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       />
                     )}
 
-                    {msg.tool_calls && msg.tool_calls.length > 0 && (
-                      <div className="mb-3 space-y-2">
-                        {msg.tool_calls.map((tc) => (
-                          <ToolCallCard key={tc.id} tool={tc} />
-                        ))}
-                      </div>
+                    {!isNovice && msg.tool_calls && msg.tool_calls.length > 0 && (
+                      <ToolCallsGroup
+                        toolCalls={msg.tool_calls}
+                        isStreaming={isStreamingMsg}
+                      />
                     )}
 
-                    {msg.content ? (
-                      <>
-                        <div className="chat-markdown min-w-0 overflow-x-auto">
-                          <ReactMarkdown
-                            remarkPlugins={[remarkGfm]}
-                            urlTransform={markdownUrlTransform}
-                            components={markdownComponents}
-                          >
-                            {msg.content}
-                          </ReactMarkdown>
-                        </div>
-                        {isStreamingMsg && !msg.error && (
-                          <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-indigo-500/90 dark:text-indigo-400/90">
-                            <span className="inline-flex items-center gap-0.5">
-                              <span className="ui-dot-bounce h-1 w-1 rounded-full bg-current" />
-                              <span className="ui-dot-bounce ui-dot-delay-1 h-1 w-1 rounded-full bg-current" />
-                              <span className="ui-dot-bounce ui-dot-delay-2 h-1 w-1 rounded-full bg-current" />
+                    {(() => {
+                      const noviceAct =
+                        isNovice && isStreamingMsg && !msg.error
+                          ? describeNoviceActivity(msg, stopping)
+                          : null;
+                      if (msg.content) {
+                        return (
+                          <>
+                            <div className="chat-markdown min-w-0 overflow-x-auto">
+                              <ReactMarkdown
+                                remarkPlugins={[remarkGfm]}
+                                urlTransform={markdownUrlTransform}
+                                components={markdownComponents}
+                              >
+                                {msg.content}
+                              </ReactMarkdown>
+                            </div>
+                            {isStreamingMsg && !msg.error && (
+                              <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-indigo-500/90 dark:text-indigo-400/90">
+                                <span className="inline-flex items-center gap-0.5">
+                                  <span className="ui-dot-bounce h-1 w-1 rounded-full bg-current" />
+                                  <span className="ui-dot-bounce ui-dot-delay-1 h-1 w-1 rounded-full bg-current" />
+                                  <span className="ui-dot-bounce ui-dot-delay-2 h-1 w-1 rounded-full bg-current" />
+                                </span>
+                                {isNovice && noviceAct ? (
+                                  <span>
+                                    {stopping
+                                      ? '正在停止…'
+                                      : noviceAct.hasRunningTool
+                                        ? noviceAct.text
+                                        : '正在输入中…'}
+                                  </span>
+                                ) : (
+                                  <span>
+                                    {stopping
+                                      ? '正在停止当前任务...'
+                                      : `正在生成回复... · 已耗时 ${formatElapsed(streamElapsedSec)}`}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        );
+                      }
+                      if (isStreamingMsg && !msg.error) {
+                        if (isNovice && noviceAct) {
+                          return (
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                              <span className="inline-flex items-center gap-1 text-indigo-500 dark:text-indigo-400">
+                                <span className="ui-dot-bounce h-1.5 w-1.5 rounded-full bg-current" />
+                                <span className="ui-dot-bounce ui-dot-delay-1 h-1.5 w-1.5 rounded-full bg-current" />
+                                <span className="ui-dot-bounce ui-dot-delay-2 h-1.5 w-1.5 rounded-full bg-current" />
+                              </span>
+                              <span>{noviceAct.text}</span>
+                              {noviceAct.completedCount > 0 && (
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 tabular-nums dark:bg-emerald-500/15 dark:text-emerald-300">
+                                  已处理 {noviceAct.completedCount} 步
+                                </span>
+                              )}
+                              {streamElapsedSec >= 4 && (
+                                <span className="text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                                  · 已用 {formatChineseElapsed(streamElapsedSec)}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <span className="inline-flex items-center gap-1 text-indigo-500 dark:text-indigo-400">
+                              <span className="ui-dot-bounce h-1.5 w-1.5 rounded-full bg-current" />
+                              <span className="ui-dot-bounce ui-dot-delay-1 h-1.5 w-1.5 rounded-full bg-current" />
+                              <span className="ui-dot-bounce ui-dot-delay-2 h-1.5 w-1.5 rounded-full bg-current" />
                             </span>
                             <span>
-                              正在生成回复... · 已耗时 {formatElapsed(streamElapsedSec)}
+                              {stopping
+                                ? '正在停止当前任务...'
+                                : `Antigravity 正在思考与执行... · 已耗时 ${formatElapsed(streamElapsedSec)}`}
                             </span>
                           </div>
-                        )}
-                      </>
-                    ) : isStreamingMsg && !msg.error ? (
-                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="inline-flex items-center gap-1 text-indigo-500 dark:text-indigo-400">
-                          <span className="ui-dot-bounce h-1.5 w-1.5 rounded-full bg-current" />
-                          <span className="ui-dot-bounce ui-dot-delay-1 h-1.5 w-1.5 rounded-full bg-current" />
-                          <span className="ui-dot-bounce ui-dot-delay-2 h-1.5 w-1.5 rounded-full bg-current" />
-                        </span>
-                        <span>
-                          Antigravity 正在思考与执行... · 已耗时 {formatElapsed(streamElapsedSec)}
-                        </span>
-                      </div>
-                    ) : null}
+                        );
+                      }
+                      if (
+                        isNovice &&
+                        !isStreamingMsg &&
+                        !msg.error &&
+                        msg.tool_calls &&
+                        msg.tool_calls.length > 0
+                      ) {
+                        return (
+                          <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
+                            <CheckCircle2 className="h-4 w-4 shrink-0" />
+                            <span>已完成相关操作。</span>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
 
                     {msg.error && (
                       <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
@@ -2617,83 +3078,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
 
           {/* Interactive ACP Permission Approval Cards */}
-          {pendingPerms.map((perm) => {
-            const busy = submittingPermId === perm.request_id;
-            return (
-              <div
-                key={perm.request_id}
-                className="rounded-2xl border-2 border-amber-300 bg-amber-50/90 p-4 shadow-sm dark:border-amber-500/50 dark:bg-amber-950/30"
-              >
-                <div className="flex items-start gap-2.5">
-                  <Shield className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                        请求操作权限确认
-                      </span>
-                      {perm.kind && (
-                        <span className="rounded-md bg-amber-200/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-900 dark:bg-amber-500/20 dark:text-amber-300">
-                          {perm.kind}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 text-xs font-medium text-slate-900 dark:text-slate-100">
-                      {perm.title}
-                    </div>
-                    {perm.reason && (
-                      <div className="mt-1.5 flex items-start gap-1.5 rounded-xl border border-amber-300/80 bg-amber-100/80 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>安全自动批准已拦截：{perm.reason}</span>
-                      </div>
-                    )}
-                    {perm.input && (
-                      <pre className="mt-2 max-h-40 overflow-auto rounded-xl border border-amber-200/80 bg-white/90 p-2.5 font-mono text-[11px] whitespace-pre-wrap text-slate-800 dark:border-amber-500/20 dark:bg-slate-950/80 dark:text-slate-200">
-                        {perm.input}
-                      </pre>
-                    )}
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      {perm.options && perm.options.length > 0 ? (
-                        perm.options.map((opt) => {
-                          const isAllowOnce = opt.kind === 'allow_once';
-                          const isAllowAlways = opt.kind === 'allow_always';
-                          const isReject =
-                            opt.kind === 'reject_once' || opt.kind === 'reject_always';
-                          const btnClass = isAllowOnce
-                            ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                            : isAllowAlways
-                              ? 'bg-indigo-600 text-white hover:bg-indigo-500'
-                              : isReject
-                                ? 'border border-rose-300 bg-white text-rose-700 hover:bg-rose-50 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-500/10'
-                                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200';
-                          return (
-                            <button
-                              key={opt.option_id}
-                              type="button"
-                              disabled={busy}
-                              onClick={() => handlePermissionDecision(perm, opt.option_id, false)}
-                              className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${btnClass}`}
-                            >
-                              {busy && <Loader2 className="h-3 w-3 animate-spin" />}
-                              <span>{opt.name || opt.option_id}</span>
-                            </button>
-                          );
-                        })
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handlePermissionDecision(perm, undefined, true)}
-                          className="rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-500/40 dark:bg-slate-900 dark:text-rose-300"
-                        >
-                          取消 / 拒绝
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+          {pendingPerms.map((perm) => (
+            <PermissionCard
+              key={perm.request_id}
+              perm={perm}
+              isNovice={isNovice}
+              busy={submittingPermId === perm.request_id}
+              onDecide={handlePermissionDecision}
+            />
+          ))}
 
           <div ref={bottomRef} />
         </div>

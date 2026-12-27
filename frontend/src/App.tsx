@@ -590,9 +590,15 @@ export default function App() {
         <button
           onClick={() => setMobileMenuOpen(true)}
           aria-label="打开菜单"
-          className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          className="relative rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
         >
           <Menu className="h-5 w-5" />
+          {runningCount > 0 && (
+            <span
+              title={`${runningCount} 个对话正在后台运行`}
+              className="absolute top-1 right-1 h-2 w-2 animate-pulse rounded-full bg-indigo-500 ring-2 ring-white dark:ring-slate-900"
+            />
+          )}
         </button>
 
         <img src="./icon.png" alt="Antigravity" className="h-5 w-5 shrink-0 object-contain" />
@@ -664,6 +670,8 @@ export default function App() {
         authDisabled={Boolean(settings?.auth_disabled ?? auth.auth_disabled)}
         currentUser={auth.user ?? null}
         isAdmin={isAdmin}
+        userMode={settings?.user_mode}
+        autoApprove={Boolean(settings?.auto_approve)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -678,6 +686,7 @@ export default function App() {
             usage={usage}
             usageLoading={usageLoading}
             isAdmin={isAdmin}
+            currentUser={auth.user ?? null}
             searchTriggerNonce={searchTriggerNonce}
             onRefreshModels={() => void refreshModels(true)}
             onRefreshUsage={() => void refreshUsage(true)}

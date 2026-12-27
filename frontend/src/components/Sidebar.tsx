@@ -23,8 +23,17 @@ import {
   Pin,
   PinOff,
   Keyboard,
+  ShieldCheck,
 } from 'lucide-react';
-import type { ActiveTab, AgyStatus, AgyUsage, CurrentUser, SessionSummary, ThemeMode } from '../types';
+import type {
+  ActiveTab,
+  AgyStatus,
+  AgyUsage,
+  CurrentUser,
+  SessionSummary,
+  ThemeMode,
+  UserMode,
+} from '../types';
 import { WeChatIcon, TelegramIcon } from './ChannelIcons';
 import { formatGroupTooltip, getGroupShortName, getQuotaTone, pickTightestBucket } from '../utils/quota';
 
@@ -59,6 +68,8 @@ interface SidebarProps {
   authDisabled: boolean;
   currentUser?: CurrentUser | null;
   isAdmin?: boolean;
+  userMode?: UserMode;
+  autoApprove?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -145,9 +156,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   authDisabled,
   currentUser,
   isAdmin = true,
+  userMode = 'expert',
+  autoApprove = false,
   mobileOpen,
   onCloseMobile,
 }) => {
+  const isNovice = userMode === 'novice';
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
@@ -285,7 +299,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
             Antigravity
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.42</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.43</div>
         </div>
         {onToggleCollapse && (
           <button
@@ -307,57 +321,67 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      {/* Primary navigation */}
-      <nav className="space-y-1 p-2.5">
-        <button
-          onClick={() => onSelectTab('chat')}
-          className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
-            activeTab === 'chat'
-              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
-              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
-          }`}
-        >
-          {activeTab === 'chat' && (
-            <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
-          )}
-          <MessageSquare className="h-4 w-4" />
-          <span>Web Chat 对话</span>
-        </button>
+      {/* Primary navigation (admin) or prominent New Chat CTA (non-admin) */}
+      {isAdmin ? (
+        <nav className="space-y-1 p-2.5">
+          <button
+            onClick={() => onSelectTab('chat')}
+            className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
+              activeTab === 'chat'
+                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+            }`}
+          >
+            {activeTab === 'chat' && (
+              <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+            )}
+            <MessageSquare className="h-4 w-4" />
+            <span>Web Chat 对话</span>
+          </button>
 
-        {isAdmin && (
-          <>
-            <button
-              onClick={() => onSelectTab('terminal')}
-              className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
-                activeTab === 'terminal'
-                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
-              }`}
-            >
-              {activeTab === 'terminal' && (
-                <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
-              )}
-              <Terminal className="h-4 w-4" />
-              <span>内置 Web 终端</span>
-            </button>
+          <button
+            onClick={() => onSelectTab('terminal')}
+            className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
+              activeTab === 'terminal'
+                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+            }`}
+          >
+            {activeTab === 'terminal' && (
+              <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+            )}
+            <Terminal className="h-4 w-4" />
+            <span>内置 Web 终端</span>
+          </button>
 
-            <button
-              onClick={() => onSelectTab('settings')}
-              className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
-                activeTab === 'settings'
-                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
-              }`}
-            >
-              {activeTab === 'settings' && (
-                <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
-              )}
-              <Settings className="h-4 w-4" />
-              <span>设置中心</span>
-            </button>
-          </>
-        )}
-      </nav>
+          <button
+            onClick={() => onSelectTab('settings')}
+            className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition md:py-2 ${
+              activeTab === 'settings'
+                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-600/20 dark:text-indigo-300'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+            }`}
+          >
+            {activeTab === 'settings' && (
+              <span className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+            )}
+            <Settings className="h-4 w-4" />
+            <span>设置中心</span>
+          </button>
+        </nav>
+      ) : (
+        <div className="p-2.5">
+          <button
+            type="button"
+            onClick={onNewSession}
+            title="新建对话 (Ctrl/Cmd+Shift+N)"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-500 active:scale-[0.99]"
+          >
+            <Plus className="h-4 w-4" />
+            <span>新建对话</span>
+          </button>
+        </div>
+      )}
 
       {/* Current NAS user indicator (shown when accessed through fnOS unified gateway) */}
       {currentUser?.from_gateway && (
@@ -384,14 +408,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
           历史会话
         </span>
-        <button
-          onClick={onNewSession}
-          title="新建对话 (Ctrl/Cmd+Shift+N)"
-          className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:text-slate-200"
-        >
-          <Plus className="h-3 w-3" />
-          <span>新对话</span>
-        </button>
+        {isAdmin ? (
+          <button
+            onClick={onNewSession}
+            title="新建对话 (Ctrl/Cmd+Shift+N)"
+            className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:text-slate-200"
+          >
+            <Plus className="h-3 w-3" />
+            <span>新对话</span>
+          </button>
+        ) : (
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 tabular-nums dark:bg-slate-800 dark:text-slate-400">
+            {sessions.length}
+          </span>
+        )}
       </div>
 
       {onChangeSessionFilter && (
@@ -716,58 +746,95 @@ export const Sidebar: React.FC<SidebarProps> = ({
             isAdmin ? 'cursor-pointer hover:border-slate-300 dark:hover:border-slate-700' : 'cursor-default'
           }`}
         >
-          <div className="flex items-center justify-between">
-            <span className="font-medium text-slate-700 dark:text-slate-300">agy 状态</span>
-            {agyStatus?.installed ? (
-              <span className="flex items-center gap-1 rounded-full bg-emerald-100/80 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                <CheckCircle2 className="h-3 w-3" />
-                已就绪
-              </span>
-            ) : (
-              <span className="flex items-center gap-1 rounded-full bg-amber-100/80 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
-                <AlertCircle className="h-3 w-3" />
-                未安装
-              </span>
-            )}
-          </div>
-          <div className="mt-1 flex items-center justify-between text-slate-500">
-            <span className="truncate">
-              {agyStatus?.authenticated ? '已检测到登录凭据' : '请至终端完成登录'}
-            </span>
-            {agyStatus?.proxy_active && (
-              <span title="已启用代理" className="text-indigo-500 dark:text-indigo-400">
-                <Globe className="h-3 w-3" />
-              </span>
-            )}
-          </div>
-          {usage?.available && usage.groups && usage.groups.length > 0 && (
-            <div className="mt-2 space-y-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-800">
-              {usage.groups.map((grp) => {
-                const tight = pickTightestBucket(grp);
-                if (!tight) return null;
-                const tone = getQuotaTone(tight.remaining_percent);
-                return (
-                  <div key={grp.name} title={formatGroupTooltip(grp)} className="space-y-0.5">
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span className="truncate text-slate-500 dark:text-slate-400">
-                        {getGroupShortName(grp)}
+          {isNovice ? (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-slate-700 dark:text-slate-300">AI 助手</span>
+                {agyStatus?.installed && agyStatus?.authenticated ? (
+                  <span className="flex items-center gap-1 rounded-full bg-emerald-100/80 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" />
+                    在线
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1 rounded-full bg-amber-100/80 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                    <AlertCircle className="h-3 w-3" />
+                    待配置
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                {agyStatus?.installed && agyStatus?.authenticated ? (
+                  autoApprove ? (
+                    <>
+                      <ShieldCheck className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span className="truncate text-emerald-700 dark:text-emerald-300">
+                        安全自动批准已开启
                       </span>
-                      <span className={`font-semibold tabular-nums ${tone.text}`}>
-                        {tight.remaining_percent}%
-                      </span>
-                    </div>
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${tone.bar}`}
-                        style={{
-                          width: `${Math.max(0, Math.min(100, tight.remaining_percent))}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                    </>
+                  ) : (
+                    <span className="truncate">随时可开始对话</span>
+                  )
+                ) : (
+                  <span className="truncate">等待管理员完成配置</span>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-slate-700 dark:text-slate-300">agy 状态</span>
+                {agyStatus?.installed ? (
+                  <span className="flex items-center gap-1 rounded-full bg-emerald-100/80 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" />
+                    已就绪
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1 rounded-full bg-amber-100/80 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                    <AlertCircle className="h-3 w-3" />
+                    未安装
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex items-center justify-between text-slate-500">
+                <span className="truncate">
+                  {agyStatus?.authenticated ? '已检测到登录凭据' : '请至终端完成登录'}
+                </span>
+                {agyStatus?.proxy_active && (
+                  <span title="已启用代理" className="text-indigo-500 dark:text-indigo-400">
+                    <Globe className="h-3 w-3" />
+                  </span>
+                )}
+              </div>
+              {usage?.available && usage.groups && usage.groups.length > 0 && (
+                <div className="mt-2 space-y-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-800">
+                  {usage.groups.map((grp) => {
+                    const tight = pickTightestBucket(grp);
+                    if (!tight) return null;
+                    const tone = getQuotaTone(tight.remaining_percent);
+                    return (
+                      <div key={grp.name} title={formatGroupTooltip(grp)} className="space-y-0.5">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="truncate text-slate-500 dark:text-slate-400">
+                            {getGroupShortName(grp)}
+                          </span>
+                          <span className={`font-semibold tabular-nums ${tone.text}`}>
+                            {tight.remaining_percent}%
+                          </span>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${tone.bar}`}
+                            style={{
+                              width: `${Math.max(0, Math.min(100, tight.remaining_percent))}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           )}
         </button>
 
@@ -921,21 +988,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }}
           disabled={!isAdmin}
           title={
-            [
-              agyStatus?.installed
-                ? agyStatus.authenticated
-                  ? 'agy 已就绪'
-                  : 'agy 已安装，请前往终端登录'
-                : 'agy 未安装',
-              ...(usage?.available && usage.groups
-                ? usage.groups.map((grp) => {
-                    const t = pickTightestBucket(grp);
-                    return t ? `${getGroupShortName(grp)} ${t.remaining_percent}%` : '';
-                  }).filter(Boolean)
-                : []),
-            ].join(' · ')
+            isNovice
+              ? agyStatus?.installed && agyStatus?.authenticated
+                ? 'AI 助手在线'
+                : '等待管理员配置'
+              : [
+                  agyStatus?.installed
+                    ? agyStatus.authenticated
+                      ? 'agy 已就绪'
+                      : 'agy 已安装，请前往终端登录'
+                    : 'agy 未安装',
+                  ...(usage?.available && usage.groups
+                    ? usage.groups.map((grp) => {
+                        const t = pickTightestBucket(grp);
+                        return t ? `${getGroupShortName(grp)} ${t.remaining_percent}%` : '';
+                      }).filter(Boolean)
+                    : []),
+                ].join(' · ')
           }
-          aria-label="agy 状态"
+          aria-label={isNovice ? 'AI 助手状态' : 'agy 状态'}
           className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
             isAdmin ? 'hover:bg-slate-100 dark:hover:bg-slate-800' : 'cursor-default'
           }`}
