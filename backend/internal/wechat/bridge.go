@@ -320,6 +320,11 @@ func (b *bridge) handlePermissionPrompt(
 		sb.WriteString(req.Title)
 		sb.WriteString("\n")
 	}
+	if req.Reason != "" {
+		sb.WriteString("拦截原因：")
+		sb.WriteString(req.Reason)
+		sb.WriteString("\n")
+	}
 	if len(req.Options) > 0 {
 		sb.WriteString("\n请回复编号进行确认：\n")
 		for i, opt := range req.Options {
@@ -428,7 +433,7 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey,
 			"/usage - 查看模型配额剩余情况",
 			"/model [序号|模型名|default] - 查看或切换模型",
 			"/effort <default|low|medium|high|xhigh|max> - 调整思考强度",
-			"/mode <default|accept-edits|plan|bypass> - 切换权限模式",
+			"/mode <default|accept-edits|auto-safe|plan|bypass> - 切换权限模式",
 			"/workspace <路径> - 切换工作区目录",
 			"/stop - 中止当前执行中的任务",
 		}, "\n"))
@@ -522,19 +527,19 @@ func (b *bridge) handleSlashCommand(ctx context.Context, cfg BotConfig, convKey,
 		b.sendReply(ctx, cfg, userID, ctxToken, "思考强度已切换为："+nonEmpty(effort, "默认"))
 	case "/mode":
 		if arg == "" {
-			b.sendReply(ctx, cfg, userID, ctxToken, "用法：/mode default | accept-edits | plan | bypass")
+			b.sendReply(ctx, cfg, userID, ctxToken, "用法：/mode default | accept-edits | auto-safe | plan | bypass")
 			return
 		}
 		mode := strings.ToLower(strings.TrimSpace(arg))
 		switch mode {
-		case "default", "accept-edits", "plan":
+		case "default", "accept-edits", "auto-safe", "plan":
 		case "bypass":
 			if !b.mgr.cfgStore.Get().AllowDangerousSkip {
 				b.sendReply(ctx, cfg, userID, ctxToken, "当前未开启「允许跳过权限确认」，请在飞牛 NAS 设置中心开启。")
 				return
 			}
 		default:
-			b.sendReply(ctx, cfg, userID, ctxToken, "无效的权限模式，可选：default | accept-edits | plan | bypass")
+			b.sendReply(ctx, cfg, userID, ctxToken, "无效的权限模式，可选：default | accept-edits | auto-safe | plan | bypass")
 			return
 		}
 		sess, err := b.getOrCreateSession(convKey, cfg, "", false)

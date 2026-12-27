@@ -359,6 +359,7 @@ func (s *Server) publicSettingsForRequest(r *http.Request) config.PublicConfig {
 	user := s.currentUser(r)
 	rootA := s.userWorkspaceRoot(user)
 	pub.UserMode = s.userMode(user)
+	pub.AutoApprove = s.userAutoApprove(user) || (s.isNoviceUser(user) && pub.DefaultPermissionMode == "auto-safe")
 	if rootA != "" {
 		pub.WorkspaceScoped = true
 		pub.WorkspaceRootName = filepath.Base(rootA)
@@ -366,6 +367,7 @@ func (s *Server) publicSettingsForRequest(r *http.Request) config.PublicConfig {
 	if user.FromGateway && !user.IsAdmin {
 		pub.UserWorkspaces = nil
 		pub.UserModes = nil
+		pub.UserAutoApprove = nil
 		if rootA != "" {
 			pub.DefaultWorkspace = ""
 		}
@@ -393,6 +395,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		RemoteControlEnabled  *bool              `json:"remote_control_enabled"`
 		UserWorkspaces        *map[string]string `json:"user_workspaces"`
 		UserModes             *map[string]string `json:"user_modes"`
+		UserAutoApprove       *map[string]bool   `json:"user_auto_approve"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -443,6 +446,21 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var cleanedUserAutoApprove map[string]bool
+	if body.UserAutoApprove != nil {
+		cleaned := make(map[string]bool, len(*body.UserAutoApprove))
+		for k, enabled := range *body.UserAutoApprove {
+			key := strings.TrimSpace(k)
+			if key == "" || !enabled {
+				continue
+			}
+			cleaned[key] = true
+		}
+		if len(cleaned) > 0 {
+			cleanedUserAutoApprove = cleaned
+		}
+	}
+
 	if body.AuthDisabled != nil && !*body.AuthDisabled && !s.authMgr.IsInitialized() {
 		writeError(w, http.StatusBadRequest, "请先设置启动密码后再开启密码保护")
 		return
@@ -472,7 +490,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if body.DefaultPermissionMode != nil {
 			mode := strings.TrimSpace(*body.DefaultPermissionMode)
 			switch mode {
-			case "default", "accept-edits", "plan", "bypass":
+			case "default", "accept-edits", "auto-safe", "plan", "bypass":
 				c.DefaultPermissionMode = mode
 			}
 		}
@@ -506,6 +524,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.UserModes != nil {
 			c.UserModes = cleanedUserModes
+		}
+		if body.UserAutoApprove != nil {
+			c.UserAutoApprove = cleanedUserAutoApprove
 		}
 	})
 	if err != nil {
@@ -698,7 +719,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 func normalizePermissionMode(raw string, allowBypass bool) (string, bool) {
 	mode := strings.TrimSpace(raw)
 	switch mode {
-	case "default", "accept-edits", "plan":
+	case "default", "accept-edits", "auto-safe", "plan":
 		return mode, true
 	case "bypass":
 		if allowBypass {
@@ -761,7 +782,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		if body.Model == "" {
 			body.Model, body.Effort = resolveNoviceChatModel(s.agyMgr.CachedModels())
 		}
-		body.PermissionMode = "default"
+		body.PermissionMode = s.effectiveNovicePermissionMode(user)
 	} else {
 		if body.Model == "" {
 			body.Model = cfg.DefaultModel
@@ -770,7 +791,11 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			body.Effort = cfg.DefaultEffort
 		}
 		if body.PermissionMode == "" {
-			body.PermissionMode = cfg.DefaultPermissionMode
+			if s.userAutoApprove(user) {
+				body.PermissionMode = "auto-safe"
+			} else {
+				body.PermissionMode = cfg.DefaultPermissionMode
+			}
 		}
 		if mode, ok := normalizePermissionMode(body.PermissionMode, cfg.AllowDangerousSkip); ok {
 			body.PermissionMode = mode
@@ -888,7 +913,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 			sess.Effort = strings.TrimSpace(*body.Effort)
 		}
 		if s.isNoviceUser(user) {
-			sess.PermissionMode = "default"
+			sess.PermissionMode = s.effectiveNovicePermissionMode(user)
 		} else if body.PermissionMode != nil {
 			if mode, ok := normalizePermissionMode(*body.PermissionMode, s.cfgStore.Get().AllowDangerousSkip); ok {
 				sess.PermissionMode = mode
@@ -1079,7 +1104,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 			cur.Effort = strings.TrimSpace(*body.Effort)
 		}
 		if isNovice {
-			cur.PermissionMode = "default"
+			cur.PermissionMode = s.effectiveNovicePermissionMode(user)
 			if cur.Model == "" {
 				cur.Model, cur.Effort = resolveNoviceChatModel(s.agyMgr.CachedModels())
 			}
@@ -1156,6 +1181,10 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	}
 	defer sw.Close()
 
+	scopedRoot := ""
+	if strictScoped {
+		scopedRoot = rootA
+	}
 	// Subscribe before starting the background goroutine so no initial events are missed.
 	snap, sub := run.subscribe()
 	go s.executeChatRun(run, agy.ChatRequest{
@@ -1163,6 +1192,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		Prompt:         effectivePrompt,
 		ConversationID: sess.ConversationID,
 		Workspace:      sess.Workspace,
+		ScopedRoot:     scopedRoot,
 		ExtraDirs:      effectiveExtraDirs,
 		Model:          sess.Model,
 		Effort:         sess.Effort,

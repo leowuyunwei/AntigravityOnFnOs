@@ -1,7 +1,7 @@
 export type ActiveTab = 'chat' | 'terminal' | 'settings';
 export type ThemeMode = 'light' | 'dark';
 
-export type PermissionMode = 'default' | 'accept-edits' | 'plan' | 'bypass';
+export type PermissionMode = 'default' | 'accept-edits' | 'auto-safe' | 'plan' | 'bypass';
 export type UserMode = 'expert' | 'novice';
 
 export interface CurrentUser {
@@ -81,7 +81,9 @@ export interface AppSettings {
   remote_control_enabled: boolean;
   user_workspaces?: Record<string, string>;
   user_modes?: Record<string, UserMode>;
+  user_auto_approve?: Record<string, boolean>;
   user_mode?: UserMode;
+  auto_approve?: boolean;
   workspace_scoped?: boolean;
   workspace_root_name?: string;
   password_set: boolean;
@@ -398,6 +400,7 @@ export interface PermissionRequest {
   title: string;
   kind?: string;
   input?: string;
+  reason?: string;
   options: PermissionOption[];
 }
 

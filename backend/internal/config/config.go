@@ -17,15 +17,16 @@ type Config struct {
 	NoProxy               string `json:"no_proxy"`
 	DefaultModel          string `json:"default_model"`
 	DefaultEffort         string `json:"default_effort"`
-	DefaultPermissionMode string `json:"default_permission_mode"` // default | accept-edits | plan | bypass
-	AllowDangerousSkip    bool   `json:"allow_dangerous_skip"`
-	DefaultWorkspace      string `json:"default_workspace"`
-	AgyBinaryPath         string `json:"agy_binary_path"`
+	DefaultPermissionMode string            `json:"default_permission_mode"` // default | accept-edits | auto-safe | plan | bypass
+	AllowDangerousSkip    bool              `json:"allow_dangerous_skip"`
+	DefaultWorkspace      string            `json:"default_workspace"`
+	AgyBinaryPath         string            `json:"agy_binary_path"`
 	PersistentIdleMinutes int               `json:"persistent_idle_minutes"` // 0 = disabled, default 10
 	AuthDisabled          bool              `json:"auth_disabled"`
 	RemoteControlEnabled  bool              `json:"remote_control_enabled"`
 	UserWorkspaces        map[string]string `json:"user_workspaces,omitempty"`
 	UserModes             map[string]string `json:"user_modes,omitempty"` // key -> "novice" | "expert"
+	UserAutoApprove       map[string]bool   `json:"user_auto_approve,omitempty"`
 }
 
 // PublicConfig is the sanitized configuration returned to the frontend.
@@ -44,7 +45,9 @@ type PublicConfig struct {
 	RemoteControlEnabled  bool              `json:"remote_control_enabled"`
 	UserWorkspaces        map[string]string `json:"user_workspaces,omitempty"`
 	UserModes             map[string]string `json:"user_modes,omitempty"`
+	UserAutoApprove       map[string]bool   `json:"user_auto_approve,omitempty"`
 	UserMode              string            `json:"user_mode,omitempty"`
+	AutoApprove           bool              `json:"auto_approve,omitempty"`
 	WorkspaceScoped       bool              `json:"workspace_scoped,omitempty"`
 	WorkspaceRootName     string            `json:"workspace_root_name,omitempty"`
 	PasswordSet           bool              `json:"password_set"`
@@ -58,6 +61,17 @@ func cloneStringMap(src map[string]string) map[string]string {
 		return nil
 	}
 	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func cloneBoolMap(src map[string]bool) map[string]bool {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]bool, len(src))
 	for k, v := range src {
 		dst[k] = v
 	}
@@ -116,6 +130,29 @@ func (c Config) UserModeForUser(userID, uid, username string) string {
 		}
 	}
 	return "expert"
+}
+
+// AutoApproveForUser resolves whether the admin enabled safe auto-approval for a given fnOS user identity.
+func (c Config) AutoApproveForUser(userID, uid, username string) bool {
+	if len(c.UserAutoApprove) == 0 {
+		return false
+	}
+	candidates := make([]string, 0, 4)
+	if v := strings.TrimSpace(uid); v != "" {
+		candidates = append(candidates, v)
+	}
+	if v := strings.TrimSpace(userID); v != "" {
+		candidates = append(candidates, v)
+	}
+	if v := strings.TrimSpace(username); v != "" {
+		candidates = append(candidates, "name:"+v, v)
+	}
+	for _, key := range candidates {
+		if enabled, ok := c.UserAutoApprove[key]; ok {
+			return enabled
+		}
+	}
+	return false
 }
 
 // Paths describes resolved runtime directories for the application.
@@ -219,6 +256,7 @@ func (s *Store) Get() Config {
 	cfg := s.cfg
 	cfg.UserWorkspaces = cloneStringMap(s.cfg.UserWorkspaces)
 	cfg.UserModes = cloneStringMap(s.cfg.UserModes)
+	cfg.UserAutoApprove = cloneBoolMap(s.cfg.UserAutoApprove)
 	return cfg
 }
 
@@ -240,6 +278,7 @@ func (s *Store) Public() PublicConfig {
 		RemoteControlEnabled:  s.cfg.RemoteControlEnabled,
 		UserWorkspaces:        cloneStringMap(s.cfg.UserWorkspaces),
 		UserModes:             cloneStringMap(s.cfg.UserModes),
+		UserAutoApprove:       cloneBoolMap(s.cfg.UserAutoApprove),
 		PasswordSet:           s.cfg.PasswordHash != "",
 		DataDir:               s.paths.DataDir,
 		HomeDir:               s.paths.HomeDir,
@@ -254,6 +293,7 @@ func (s *Store) Update(fn func(*Config)) error {
 	next := s.cfg
 	next.UserWorkspaces = cloneStringMap(s.cfg.UserWorkspaces)
 	next.UserModes = cloneStringMap(s.cfg.UserModes)
+	next.UserAutoApprove = cloneBoolMap(s.cfg.UserAutoApprove)
 	fn(&next)
 	if err := s.saveConfigLocked(next); err != nil {
 		return err

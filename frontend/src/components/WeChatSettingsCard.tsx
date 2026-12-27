@@ -533,6 +533,7 @@ export const WeChatSettingsCard: React.FC<WeChatSettingsCardProps> = ({
                 <option value="">跟随全局默认</option>
                 <option value="default">标准模式 (default)</option>
                 <option value="accept-edits">自动接受编辑 (accept-edits)</option>
+                <option value="auto-safe">安全自动批准 (auto-safe · 无人值守推荐)</option>
                 <option value="plan">仅规划 (plan)</option>
                 <option value="bypass">跳过权限确认 (危险)</option>
               </select>

@@ -141,6 +141,9 @@ func (s *Server) discoverNASUsers(current RequestUser) []NASUser {
 	for key := range cfg.UserModes {
 		addConfigKey(key)
 	}
+	for key := range cfg.UserAutoApprove {
+		addConfigKey(key)
+	}
 
 	// 4. Current gateway user if not already present
 	if current.FromGateway && current.ID != "" {
@@ -195,6 +198,20 @@ func (s *Server) userMode(user RequestUser) string {
 
 func (s *Server) isNoviceUser(user RequestUser) bool {
 	return s.userMode(user) == "novice"
+}
+
+func (s *Server) userAutoApprove(user RequestUser) bool {
+	if !user.FromGateway {
+		return false
+	}
+	return s.cfgStore.Get().AutoApproveForUser(user.ID, user.UID, user.Username)
+}
+
+func (s *Server) effectiveNovicePermissionMode(user RequestUser) string {
+	if s.userAutoApprove(user) || s.cfgStore.Get().DefaultPermissionMode == "auto-safe" {
+		return "auto-safe"
+	}
+	return "default"
 }
 
 // resolveNoviceChatModel selects Gemini Helium (Medium) — or Hydrogen (Medium) as fallback —

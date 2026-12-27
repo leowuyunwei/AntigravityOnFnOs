@@ -21,6 +21,7 @@ type ChatRequest struct {
 	Prompt         string
 	ConversationID string
 	Workspace      string
+	ScopedRoot     string
 	ExtraDirs      []string
 	Model          string
 	Effort         string
@@ -40,6 +41,7 @@ type PermissionRequest struct {
 	Title      string             `json:"title"`
 	Kind       string             `json:"kind,omitempty"`
 	Input      string             `json:"input,omitempty"`
+	Reason     string             `json:"reason,omitempty"`
 	Options    []PermissionOption `json:"options"`
 }
 

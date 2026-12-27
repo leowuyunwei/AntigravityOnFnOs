@@ -326,7 +326,7 @@ export default function App() {
             ? {
                 model: noviceTarget.model,
                 effort: noviceTarget.effort,
-                permission_mode: 'default',
+                permission_mode: settings?.auto_approve ? 'auto-safe' : 'default',
               }
             : {
                 model: settings?.default_model,

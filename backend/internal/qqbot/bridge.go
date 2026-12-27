@@ -391,6 +391,11 @@ func buildApprovalText(pr *agy.PermissionRequest, withButtons bool) string {
 		sb.WriteString(pr.Title)
 		sb.WriteByte('\n')
 	}
+	if pr.Reason != "" {
+		sb.WriteString("拦截原因：")
+		sb.WriteString(pr.Reason)
+		sb.WriteByte('\n')
+	}
 	if pr.Input != "" {
 		sb.WriteString("参数：")
 		sb.WriteString(truncateString(strings.TrimSpace(pr.Input), 300))
@@ -681,7 +686,7 @@ func (b *bridge) handleSlashCommand(ctx context.Context, client *Client, convKey
 			"/workspace [路径]  查看或切换当前会话工作区",
 			"/model [模型ID]  列出可用模型或切换当前会话模型",
 			"/effort [default|low|medium|high|xhigh|max]  查看或切换思考强度",
-			"/permission [default|accept-edits|plan|bypass]  查看或切换权限模式",
+			"/permission [default|accept-edits|auto-safe|plan|bypass]  查看或切换权限模式",
 			"/stop  中止当前正在执行的任务",
 			"/help  显示本帮助",
 		}, "\n"))
@@ -858,18 +863,18 @@ func (b *bridge) handleSlashCommand(ctx context.Context, client *Client, convKey
 			return
 		}
 		if arg == "" {
-			reply(fmt.Sprintf("当前权限模式：%s\n可选值：default | accept-edits | plan | bypass\n用法：/permission accept-edits", firstNonEmpty(sess.PermissionMode, "default")))
+			reply(fmt.Sprintf("当前权限模式：%s\n可选值：default | accept-edits | auto-safe | plan | bypass\n用法：/permission auto-safe", firstNonEmpty(sess.PermissionMode, "default")))
 			return
 		}
 		mode := strings.ToLower(strings.TrimSpace(arg))
 		switch mode {
-		case "default", "accept-edits", "plan", "bypass":
+		case "default", "accept-edits", "auto-safe", "plan", "bypass":
 			if mode == "bypass" && !globalCfg.AllowDangerousSkip {
 				reply("全局设置中未开启「允许跳过权限确认 (AllowDangerousSkip)」，无法切换到 bypass 模式。")
 				return
 			}
 		default:
-			reply("无效的权限模式，可选：default | accept-edits | plan | bypass")
+			reply("无效的权限模式，可选：default | accept-edits | auto-safe | plan | bypass")
 			return
 		}
 		if _, err := b.mgr.sessStore.Update(sess.ID, func(cur *session.Session) {

@@ -465,3 +465,179 @@ while True:
 		t.Fatalf("expected session/load and session/new NOT to be called on resume network error")
 	}
 }
+
+func TestACPAutoSafeModeApprovesSafeAndPromptsOnDangerous(t *testing.T) {
+	const script = `#!/usr/bin/env python3
+import json
+import sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def read_msg():
+    line = sys.stdin.readline()
+    if not line:
+        return None
+    return json.loads(line)
+
+mode_seen = ""
+
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "sessionId": "auto-safe-sess",
+                "modes": {
+                    "currentModeId": "default",
+                    "availableModes": [
+                        {"id": "default", "name": "Default"},
+                        {"id": "accept-edits", "name": "Accept Edits"}
+                    ]
+                }
+            }
+        })
+    elif method == "session/set_mode":
+        mode_seen = params.get("modeId", "")
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+    elif method in ("session/set_model", "session/set_config_option"):
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+    elif method == "session/prompt":
+        # 1. Safe command (must auto-approve with allow_once, never allow_always)
+        send({
+            "jsonrpc": "2.0",
+            "id": 98,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "auto-safe-sess",
+                "toolCall": {
+                    "toolCallId": "tc-safe",
+                    "title": "Run command: ls -la",
+                    "kind": "execute",
+                    "rawInput": {"command": "ls -la"}
+                },
+                "options": [
+                    {"optionId": "allow_always", "name": "总是允许", "kind": "allow_always"},
+                    {"optionId": "allow_once", "name": "允许一次", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "拒绝", "kind": "reject_once"}
+                ]
+            }
+        })
+        resp1 = read_msg()
+        d1 = (((resp1 or {}).get("result") or {}).get("outcome") or {}).get("optionId", "cancelled")
+
+        # 2. Dangerous command (must NOT auto-approve; must prompt user with reason)
+        send({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "auto-safe-sess",
+                "toolCall": {
+                    "toolCallId": "tc-danger",
+                    "title": "Run command: systemctl restart nginx",
+                    "kind": "execute",
+                    "rawInput": {"command": "systemctl restart nginx"}
+                },
+                "options": [
+                    {"optionId": "allow_once", "name": "允许一次", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "拒绝", "kind": "reject_once"}
+                ]
+            }
+        })
+        resp2 = read_msg()
+        d2 = (((resp2 or {}).get("result") or {}).get("outcome") or {}).get("optionId", "cancelled")
+
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "auto-safe-sess",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "mode=" + mode_seen + ";d1=" + d1 + ";d2=" + d2}
+                }
+            }
+        })
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+`
+	tmpDir := t.TempDir()
+	paths := config.Paths{
+		DataDir:      tmpDir,
+		HomeDir:      filepath.Join(tmpDir, "home"),
+		BinDir:       filepath.Join(tmpDir, "bin"),
+		ConfigFile:   filepath.Join(tmpDir, "config.json"),
+		SessionsFile: filepath.Join(tmpDir, "sessions.json"),
+	}
+	store, err := config.NewStore(paths)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fakeBin := filepath.Join(paths.BinDir, "agy")
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+	if err := store.Update(func(c *config.Config) {
+		c.AgyBinaryPath = fakeBin
+		c.PersistentIdleMinutes = 5
+	}); err != nil {
+		t.Fatalf("store update: %v", err)
+	}
+
+	mgr := NewManager(store)
+	defer mgr.CloseAll()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var prompts []*PermissionRequest
+	res, err := mgr.RunChat(ctx, ChatRequest{
+		SessionID:      "sess-auto-safe",
+		Prompt:         "run checks",
+		Workspace:      tmpDir,
+		PermissionMode: "auto-safe",
+	}, func(ev ChatEvent) {
+		if ev.Type == "permission_request" && ev.PermissionRequest != nil {
+			pr := ev.PermissionRequest
+			mu.Lock()
+			prompts = append(prompts, pr)
+			mu.Unlock()
+			go func() {
+				time.Sleep(30 * time.Millisecond)
+				_ = mgr.ResolvePermission("sess-auto-safe", pr.RequestID, PermissionDecision{
+					OptionID: "reject_once",
+				})
+			}()
+		}
+	})
+	if err != nil {
+		t.Fatalf("RunChat failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) != 1 {
+		t.Fatalf("expected exactly 1 prompted permission (dangerous cmd), got %d", len(prompts))
+	}
+	if !strings.Contains(prompts[0].Title, "systemctl") {
+		t.Fatalf("expected systemctl prompt, got %q", prompts[0].Title)
+	}
+	if prompts[0].Reason == "" {
+		t.Fatalf("expected non-empty interception reason on dangerous prompt")
+	}
+	want := "mode=default;d1=allow_once;d2=reject_once"
+	if res.Message.Content != want {
+		t.Fatalf("expected %q, got %q", want, res.Message.Content)
+	}
+}

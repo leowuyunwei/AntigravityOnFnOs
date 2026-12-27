@@ -26,6 +26,7 @@ import {
   AlertTriangle,
   Briefcase,
   Shield,
+  ShieldCheck,
   Check,
   CheckCircle2,
   Loader2,
@@ -310,6 +311,7 @@ const PERMISSION_OPTIONS: {
   label: string;
   shortLabel: string;
   desc: string;
+  safeAuto?: boolean;
   danger?: boolean;
 }[] = [
   {
@@ -323,6 +325,13 @@ const PERMISSION_OPTIONS: {
     label: '自动接受编辑 (accept-edits)',
     shortLabel: '自动编辑',
     desc: '自动批准文件修改，命令仍需确认',
+  },
+  {
+    value: 'auto-safe',
+    label: '安全自动批准 (auto-safe)',
+    shortLabel: '自动批准',
+    desc: '自动批准常规读写与安全命令，拦截影响系统运行的操作',
+    safeAuto: true,
   },
   {
     value: 'plan',
@@ -1421,7 +1430,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ? active.effort
         : novicePresets[pendingNovicePreset].effort
       : active.effort;
-    const sendPermMode = isNovice ? 'default' : active.permission_mode;
+    const sendPermMode = isNovice
+      ? settings?.auto_approve
+        ? 'auto-safe'
+        : 'default'
+      : active.permission_mode;
 
     try {
       await streamSessionChat(
@@ -1814,7 +1827,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     await updateMeta({
       model: target.model,
       effort: target.effort,
-      permission_mode: 'default',
+      permission_mode: settings?.auto_approve ? 'auto-safe' : 'default',
     });
   };
 
@@ -2624,6 +2637,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <div className="mt-1 text-xs font-medium text-slate-900 dark:text-slate-100">
                       {perm.title}
                     </div>
+                    {perm.reason && (
+                      <div className="mt-1.5 flex items-start gap-1.5 rounded-xl border border-amber-300/80 bg-amber-100/80 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>安全自动批准已拦截：{perm.reason}</span>
+                      </div>
+                    )}
                     {perm.input && (
                       <pre className="mt-2 max-h-40 overflow-auto rounded-xl border border-amber-200/80 bg-white/90 p-2.5 font-mono text-[11px] whitespace-pre-wrap text-slate-800 dark:border-amber-500/20 dark:bg-slate-950/80 dark:text-slate-200">
                         {perm.input}
@@ -3096,7 +3115,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           active
                             ? opt.danger
                               ? 'bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
-                              : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
+                              : opt.safeAuto
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
                             : 'hover:bg-slate-100 dark:hover:bg-slate-800'
                         }`}
                       >
@@ -3105,9 +3126,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             className={`font-medium ${
                               opt.danger
                                 ? 'text-amber-700 dark:text-amber-400'
-                                : active
-                                  ? 'text-indigo-700 dark:text-indigo-300'
-                                  : 'text-slate-800 dark:text-slate-100'
+                                : opt.safeAuto
+                                  ? active
+                                    ? 'text-emerald-700 dark:text-emerald-300'
+                                    : 'text-emerald-700/90 dark:text-emerald-400'
+                                  : active
+                                    ? 'text-indigo-700 dark:text-indigo-300'
+                                    : 'text-slate-800 dark:text-slate-100'
                             }`}
                           >
                             {opt.label}
@@ -3303,6 +3328,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </button>
                     </div>
 
+                    {(settings?.auto_approve || permMode === 'auto-safe') && (
+                      <span
+                        title="已开启安全自动批准：常规操作自动放行，涉及系统安全的操作仍会拦截确认"
+                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 text-[10px] font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      >
+                        <ShieldCheck className="h-3 w-3 shrink-0" />
+                        <span>自动批准</span>
+                      </span>
+                    )}
+
                     {noviceActiveTightBucket && noviceActiveTightBucket.remaining_percent < 20 && (
                       <span
                         title="当前模式可用额度偏低"
@@ -3399,12 +3434,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ? openMenu === 'perm'
                           ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
                           : 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/10'
-                        : openMenu === 'perm'
-                          ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
-                          : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+                        : currentPermMeta.safeAuto
+                          ? openMenu === 'perm'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                            : 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10'
+                          : openMenu === 'perm'
+                            ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
+                            : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
-                    <Shield className="h-3.5 w-3.5 shrink-0" />
+                    {currentPermMeta.safeAuto ? (
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <Shield className="h-3.5 w-3.5 shrink-0" />
+                    )}
                     <span className="font-medium">{currentPermMeta.shortLabel}</span>
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
                   </button>

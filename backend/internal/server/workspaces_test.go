@@ -314,3 +314,91 @@ func TestResolveNoviceChatModel(t *testing.T) {
 		t.Fatalf("expected gemini-4-hydrogen-medium with empty effort, got %q / %q", m, e)
 	}
 }
+
+func TestUserAutoApproveAndNoviceAutoSafeMode(t *testing.T) {
+	_, ts, cookie := setupUserTestServer(t, true)
+
+	// Admin assigns novice + user_auto_approve to 1002.
+	putBody, _ := json.Marshal(map[string]any{
+		"user_modes": map[string]string{
+			"1002": "novice",
+		},
+		"user_auto_approve": map[string]bool{
+			"1002": true,
+			"1003": false,
+		},
+	})
+	resp := doUserReq(t, http.MethodPut, ts.URL+"/api/settings", cookie, "1000", "admin", "true", string(putBody))
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("admin PUT /api/settings expected 200, got %d: %s", resp.StatusCode, string(b))
+	}
+	var adminCfg config.PublicConfig
+	_ = json.NewDecoder(resp.Body).Decode(&adminCfg)
+	_ = resp.Body.Close()
+	if !adminCfg.UserAutoApprove["1002"] {
+		t.Fatalf("expected 1002 in user_auto_approve, got %+v", adminCfg.UserAutoApprove)
+	}
+	if _, exists := adminCfg.UserAutoApprove["1003"]; exists {
+		t.Fatalf("expected false entry omitted from user_auto_approve, got %+v", adminCfg.UserAutoApprove)
+	}
+
+	// Non-admin 1002 receives auto_approve=true and user_auto_approve hidden.
+	resp = doUserReq(t, http.MethodGet, ts.URL+"/api/settings", cookie, "1002", "family", "false", "")
+	var famCfg config.PublicConfig
+	_ = json.NewDecoder(resp.Body).Decode(&famCfg)
+	_ = resp.Body.Close()
+	if !famCfg.AutoApprove || len(famCfg.UserAutoApprove) != 0 {
+		t.Fatalf("expected auto_approve=true with hidden map for 1002, got %+v", famCfg)
+	}
+
+	// Novice user 1002 creates session -> gets auto-safe, cannot escalate to bypass via PATCH.
+	resp = doUserReq(t, http.MethodPost, ts.URL+"/api/sessions", cookie, "1002", "family", "false", `{"title":"自动批准会话"}`)
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("novice create expected 201, got %d: %s", resp.StatusCode, string(b))
+	}
+	var sess session.Session
+	_ = json.NewDecoder(resp.Body).Decode(&sess)
+	_ = resp.Body.Close()
+	if sess.PermissionMode != "auto-safe" {
+		t.Fatalf("expected auto-safe permission_mode, got %q", sess.PermissionMode)
+	}
+
+	resp = doUserReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+sess.ID, cookie, "1002", "family", "false", `{"permission_mode":"bypass"}`)
+	var patched session.Session
+	_ = json.NewDecoder(resp.Body).Decode(&patched)
+	_ = resp.Body.Close()
+	if patched.PermissionMode != "auto-safe" {
+		t.Fatalf("expected PATCH to preserve auto-safe for novice user, got %q", patched.PermissionMode)
+	}
+
+	// Clearing user_auto_approve and setting global default_permission_mode=auto-safe still enables auto-safe for novice.
+	putBody2, _ := json.Marshal(map[string]any{
+		"user_auto_approve":       map[string]bool{},
+		"default_permission_mode": "auto-safe",
+	})
+	resp = doUserReq(t, http.MethodPut, ts.URL+"/api/settings", cookie, "1000", "admin", "true", string(putBody2))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin global auto-safe PUT expected 200, got %d", resp.StatusCode)
+	}
+
+	resp = doUserReq(t, http.MethodGet, ts.URL+"/api/settings", cookie, "1002", "family", "false", "")
+	famCfg = config.PublicConfig{}
+	_ = json.NewDecoder(resp.Body).Decode(&famCfg)
+	_ = resp.Body.Close()
+	if !famCfg.AutoApprove {
+		t.Fatalf("expected auto_approve=true via global default auto-safe for novice user, got %+v", famCfg)
+	}
+
+	resp = doUserReq(t, http.MethodPost, ts.URL+"/api/sessions", cookie, "1002", "family", "false", `{"title":"全局自动批准"}`)
+	var sess2 session.Session
+	_ = json.NewDecoder(resp.Body).Decode(&sess2)
+	_ = resp.Body.Close()
+	if sess2.PermissionMode != "auto-safe" {
+		t.Fatalf("expected auto-safe via global default, got %q", sess2.PermissionMode)
+	}
+}

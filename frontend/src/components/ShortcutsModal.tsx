@@ -42,6 +42,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({
   const tips = isNovice
     ? [
         '日常聊天选「Chat 对话」（响应更快、更省额度）；整理文件或复杂任务切到「Work 工作」。',
+        '若管理员开启了「安全自动批准」，常规操作会自动放行，涉及系统安全的操作仍会拦截等待确认。',
         '支持直接拖拽或粘贴图片、文档到输入框（单文件上限 20MB）。',
         ...(workspaceScoped
           ? ['新建对话时，只需在自己的工作文件夹里选一个或新建一个子文件夹即可。']

@@ -3,6 +3,7 @@ import {
   Download,
   Globe,
   ShieldAlert,
+  ShieldCheck,
   CheckCircle2,
   AlertCircle,
   Loader2,
@@ -71,6 +72,7 @@ function buildFormFromSettings(settings: AppSettings) {
     persistent_idle_minutes: settings.persistent_idle_minutes ?? 10,
     user_workspaces: { ...(settings.user_workspaces || {}) },
     user_modes: { ...(settings.user_modes || {}) },
+    user_auto_approve: { ...(settings.user_auto_approve || {}) },
   };
 }
 
@@ -119,6 +121,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     persistent_idle_minutes: 10,
     user_workspaces: {} as Record<string, string>,
     user_modes: {} as Record<string, UserMode>,
+    user_auto_approve: {} as Record<string, boolean>,
   });
 
   const [nasUsers, setNasUsers] = useState<NASUser[]>([]);
@@ -483,6 +486,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const extraKeys = [
       ...Object.keys(form.user_workspaces || {}),
       ...Object.keys(form.user_modes || {}),
+      ...Object.keys(form.user_auto_approve || {}),
     ];
     for (const key of extraKeys) {
       if (!known.has(key)) {
@@ -497,7 +501,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     }
     return list;
-  }, [nasUsers, form.user_workspaces, form.user_modes]);
+  }, [nasUsers, form.user_workspaces, form.user_modes, form.user_auto_approve]);
 
   const setUserWorkspaceValue = (userId: string, value: string) => {
     setForm((prev) => {
@@ -520,6 +524,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         next[userId] = 'novice';
       }
       return { ...prev, user_modes: next };
+    });
+  };
+
+  const setUserAutoApproveValue = (userId: string, enabled: boolean) => {
+    setForm((prev) => {
+      const next = { ...prev.user_auto_approve };
+      if (!enabled) {
+        delete next[userId];
+      } else {
+        next[userId] = true;
+      }
+      return { ...prev, user_auto_approve: next };
     });
   };
 
@@ -593,6 +609,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       }
     }
+    if (!chat) {
+      const prevAuto = settings.user_auto_approve || {};
+      const curAuto = form.user_auto_approve || {};
+      const prevAutoKeys = Object.keys(prevAuto).filter((k) => Boolean(prevAuto[k]));
+      const curAutoKeys = Object.keys(curAuto).filter((k) => Boolean(curAuto[k]));
+      if (prevAutoKeys.length !== curAutoKeys.length) {
+        chat = true;
+      } else {
+        for (const k of curAutoKeys) {
+          if (!prevAuto[k]) {
+            chat = true;
+            break;
+          }
+        }
+      }
+    }
     return { cli, proxy, chat };
   }, [form, settings]);
 
@@ -611,7 +643,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleCopyDiagnostics = async () => {
     const lines = [
       '=== Antigravity for fnOS 诊断信息 ===',
-      'App Version: 0.1.41',
+      'App Version: 0.1.42',
       `CLI Installed: ${agyStatus?.installed ? 'yes' : 'no'}`,
       `CLI Version: ${agyStatus?.version || 'unknown'}`,
       `CLI Latest: ${agyStatus?.latest_version || 'unknown'}`,
@@ -1663,6 +1695,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     <option value="default">标准模式 (default)</option>
                     <option value="accept-edits">自动接受编辑 (accept-edits)</option>
+                    <option value="auto-safe">安全自动批准 (auto-safe · 无人值守推荐)</option>
                     <option value="plan">仅规划 (plan)</option>
                     {form.allow_dangerous_skip && (
                       <option value="bypass">跳过权限确认 (危险)</option>
@@ -1738,11 +1771,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     const configuredUserCount = Object.values(form.user_workspaces || {}).filter(
                       (v) => Boolean(v && v.trim())
                     ).length;
+                    const autoApproveCount = Object.values(form.user_auto_approve || {}).filter(
+                      Boolean
+                    ).length;
                     return (
                       <>
                         {noviceCount > 0 && (
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 tabular-nums dark:bg-emerald-500/15 dark:text-emerald-300">
                             新手模式 {noviceCount} 位
+                          </span>
+                        )}
+                        {autoApproveCount > 0 && (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 tabular-nums dark:bg-emerald-500/15 dark:text-emerald-300">
+                            自动批准 {autoApproveCount} 位
                           </span>
                         )}
                         {configuredUserCount > 0 && (
@@ -1765,8 +1806,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
 
-              <p className="mb-4 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                可为每个飞牛用户分别设置<strong>使用模式</strong>（<strong>高手</strong>保留完整模型与权限菜单；<strong>新手</strong>仅显示「Chat 对话 / Work 工作」一键切换，默认 Chat，固定标准权限并隐藏 `/` 命令等技术项）与<strong>专属文件夹 A</strong>（新建会话只需在 A 中选或建子文件夹，不展示完整 NAS 路径）。
+              <p className="mt-0 mb-4 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                可为每个飞牛用户分别设置<strong>使用模式</strong>（<strong>高手</strong>保留完整模型与权限菜单；<strong>新手</strong>仅显示「Chat 对话 / Work 工作」一键切换，默认 Chat 并隐藏 `/` 命令等技术项）、<strong>自动批准</strong>（开启后自动放行常规工作区文件操作与安全命令，涉及系统安全或越出工作区的操作仍会拦截确认，适合家人后台执行任务）与<strong>专属文件夹 A</strong>（新建会话只需在 A 中选或建子文件夹，不展示完整 NAS 路径）。
                 <span className="mt-1 block text-[11px] text-slate-400">
                   提示：Work 模式使用 CLI 当前的 Orchestrator 配置（默认 Neon High 规划 + Helium High 执行）；Chat 模式使用 Gemini Helium (Medium)。请确保已在飞牛「应用设置 → 文件夹权限」中授权对应目录。
                 </span>
@@ -1782,13 +1823,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     const assignedPath = form.user_workspaces[u.id] || '';
                     const userMode: UserMode =
                       form.user_modes[u.id] === 'novice' ? 'novice' : 'expert';
+                    const autoApproveOn = Boolean(form.user_auto_approve[u.id]);
                     const displayLabel = u.username || (u.uid ? `UID ${u.uid}` : u.id);
                     return (
                       <div
                         key={u.id}
                         className="flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 lg:flex-row lg:items-center dark:border-slate-800 dark:bg-slate-950/50"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 lg:w-64 lg:shrink-0 lg:flex-nowrap">
+                        <div className="flex flex-wrap items-center justify-between gap-2 lg:w-auto lg:shrink-0 lg:flex-nowrap">
                           <div className="flex min-w-0 items-center gap-2">
                             <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
                               {displayLabel}
@@ -1805,36 +1847,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             )}
                           </div>
 
-                          <div
-                            role="radiogroup"
-                            aria-label={`${displayLabel} 的使用模式`}
-                            className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-medium dark:border-slate-700 dark:bg-slate-900"
-                          >
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <div
+                              role="radiogroup"
+                              aria-label={`${displayLabel} 的使用模式`}
+                              className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-medium dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={userMode === 'expert'}
+                                onClick={() => setUserModeValue(u.id, 'expert')}
+                                className={`rounded-md px-2 py-0.5 transition ${
+                                  userMode === 'expert'
+                                    ? 'bg-indigo-600 text-white shadow-2xs'
+                                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                高手
+                              </button>
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={userMode === 'novice'}
+                                onClick={() => setUserModeValue(u.id, 'novice')}
+                                className={`rounded-md px-2 py-0.5 transition ${
+                                  userMode === 'novice'
+                                    ? 'bg-emerald-600 text-white shadow-2xs'
+                                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                新手
+                              </button>
+                            </div>
+
                             <button
                               type="button"
-                              role="radio"
-                              aria-checked={userMode === 'expert'}
-                              onClick={() => setUserModeValue(u.id, 'expert')}
-                              className={`rounded-md px-2 py-0.5 transition ${
-                                userMode === 'expert'
-                                  ? 'bg-indigo-600 text-white shadow-2xs'
-                                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                              aria-pressed={autoApproveOn}
+                              onClick={() => setUserAutoApproveValue(u.id, !autoApproveOn)}
+                              title={
+                                autoApproveOn
+                                  ? '已开启安全自动批准：常规读写与安全命令自动放行，系统级危险操作仍会拦截确认'
+                                  : '开启后自动批准该用户的常规安全操作（不影响系统运行）'
+                              }
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                                autoApproveOn
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                  : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                               }`}
                             >
-                              高手
-                            </button>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={userMode === 'novice'}
-                              onClick={() => setUserModeValue(u.id, 'novice')}
-                              className={`rounded-md px-2 py-0.5 transition ${
-                                userMode === 'novice'
-                                  ? 'bg-emerald-600 text-white shadow-2xs'
-                                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                              }`}
-                            >
-                              新手
+                              <ShieldCheck className="h-3 w-3 shrink-0" />
+                              <span>自动批准</span>
                             </button>
                           </div>
                         </div>

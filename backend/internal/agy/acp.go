@@ -21,7 +21,7 @@ import (
 const (
 	acpClientName    = "AntigravityOnFnOs"
 	acpClientTitle   = "Antigravity for fnOS"
-	acpClientVersion = "0.1.41"
+	acpClientVersion = "0.1.42"
 )
 
 type pendingPermission struct {
@@ -77,17 +77,19 @@ type acpConfigOption struct {
 }
 
 type acpTurnContext struct {
-	ctx            context.Context
-	sessionID      string
-	permissionMode string
-	allowBypass    bool
-	res            *ChatResult
-	emit           func(ChatEvent)
-	textBuilder    strings.Builder
+	ctx             context.Context
+	sessionID       string
+	permissionMode  string
+	allowBypass     bool
+	scopedRoot      string
+	extraDirs       []string
+	res             *ChatResult
+	emit            func(ChatEvent)
+	textBuilder     strings.Builder
 	thinkingBuilder strings.Builder
-	toolMap        map[string]int
-	suppressUpdate bool
-	mu             sync.Mutex
+	toolMap         map[string]int
+	suppressUpdate  bool
+	mu              sync.Mutex
 }
 
 // acpWorker manages a single `agy acp` stdio JSON-RPC 2.0 subprocess for a chat session.
@@ -540,16 +542,16 @@ func (w *acpWorker) handlePermissionRequest(id json.RawMessage, params json.RawM
 		}
 	}
 
-	// Build readable input summary for the UI approval card.
-	inputStr := formatRawJSON(req.ToolCall.RawInput)
-	if inputStr == "" && len(req.ToolCall.Locations) > 0 {
-		paths := make([]string, 0, len(req.ToolCall.Locations))
-		for _, loc := range req.ToolCall.Locations {
-			if loc.Path != "" {
-				paths = append(paths, loc.Path)
-			}
+	// Build readable input summary and collect location paths for policy evaluation & UI card.
+	locationPaths := make([]string, 0, len(req.ToolCall.Locations))
+	for _, loc := range req.ToolCall.Locations {
+		if loc.Path != "" {
+			locationPaths = append(locationPaths, loc.Path)
 		}
-		inputStr = strings.Join(paths, "\n")
+	}
+	inputStr := formatRawJSON(req.ToolCall.RawInput)
+	if inputStr == "" && len(locationPaths) > 0 {
+		inputStr = strings.Join(locationPaths, "\n")
 	}
 
 	title := strings.TrimSpace(req.ToolCall.Title)
@@ -558,6 +560,33 @@ func (w *acpWorker) handlePermissionRequest(id json.RawMessage, params json.RawM
 	}
 	if title == "" {
 		title = "请求执行工具操作"
+	}
+
+	blockReason := ""
+	// Auto-approve safe operations when running in auto-safe mode (always prefer allow_once).
+	if turn.permissionMode == "auto-safe" {
+		decision := evaluateSafeAutoApprove(safeApproveInput{
+			Title:      title,
+			Kind:       req.ToolCall.Kind,
+			RawInput:   req.ToolCall.RawInput,
+			Locations:  locationPaths,
+			Workspace:  w.cwd,
+			ScopedRoot: turn.scopedRoot,
+			ExtraDirs:  turn.extraDirs,
+			DataDir:    w.mgr.cfgStore.Paths().DataDir,
+		})
+		if decision.Allowed {
+			if optID := pickAllowOnceOption(opts); optID != "" {
+				_ = w.replyResult(id, map[string]any{
+					"outcome": map[string]any{
+						"outcome":  "selected",
+						"optionId": optID,
+					},
+				})
+				return
+			}
+		}
+		blockReason = decision.Reason
 	}
 
 	permReqID, pending := w.mgr.registerPendingPermission(turn.sessionID, strings.TrimSpace(string(id)))
@@ -570,6 +599,7 @@ func (w *acpWorker) handlePermissionRequest(id json.RawMessage, params json.RawM
 		Title:      title,
 		Kind:       req.ToolCall.Kind,
 		Input:      inputStr,
+		Reason:     blockReason,
 		Options:    opts,
 	}
 
@@ -1390,7 +1420,7 @@ func (w *acpWorker) syncTurnOptions(ctx context.Context, req ChatRequest, allowB
 
 func (w *acpWorker) resolveModeID(requested string, allowBypass bool) string {
 	want := strings.TrimSpace(requested)
-	if want == "" {
+	if want == "" || want == "auto-safe" {
 		want = "default"
 	}
 	if want == "bypass" && !allowBypass {
@@ -1463,6 +1493,8 @@ func (m *Manager) runACPTurn(
 		sessionID:      req.SessionID,
 		permissionMode: req.PermissionMode,
 		allowBypass:    cfg.AllowDangerousSkip,
+		scopedRoot:     req.ScopedRoot,
+		extraDirs:      normalizeExtraDirs(req.ExtraDirs),
 		res:            res,
 		emit:           emit,
 		toolMap:        make(map[string]int),

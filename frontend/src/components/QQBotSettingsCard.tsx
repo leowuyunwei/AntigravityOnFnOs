@@ -743,6 +743,7 @@ export const QQBotSettingsCard: React.FC<QQBotSettingsCardProps> = ({
                   <option value="">跟随全局默认</option>
                   <option value="default">default（触发审批时在 QQ 回复序号确认）</option>
                   <option value="accept-edits">accept-edits（自动允许文件编辑）</option>
+                  <option value="auto-safe">安全自动批准 (auto-safe · 无人值守推荐)</option>
                   <option value="plan">plan（只读规划模式）</option>
                   <option value="bypass">bypass（跳过全部确认，需开启全局允许）</option>
                 </select>
