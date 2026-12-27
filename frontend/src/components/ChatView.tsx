@@ -205,7 +205,7 @@ function describeNoviceActivity(
   let completedCount = 0;
   let activeTool: ToolCall | null = null;
   for (const tc of tools) {
-    if (tc.status === 'completed') completedCount += 1;
+    if (tc.status === 'done') completedCount += 1;
     if (tc.status === 'running') activeTool = tc;
   }
   if (stopping) {
