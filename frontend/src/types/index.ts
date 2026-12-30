@@ -349,6 +349,20 @@ export interface SessionSummary {
   updated_at: string;
 }
 
+export interface SessionSearchHit {
+  session_id: string;
+  title: string;
+  channel?: string;
+  workspace?: string;
+  workspace_label?: string;
+  archived?: boolean;
+  pinned?: boolean;
+  message_id?: string;
+  match_role?: string;
+  snippet?: string;
+  updated_at: string;
+}
+
 export interface ChatRunSnapshot {
   run_id: string;
   session_id: string;

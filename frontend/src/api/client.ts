@@ -16,6 +16,7 @@ import type {
   RemoteControlStatus,
   ScopedFolder,
   ScopedFoldersResponse,
+  SessionSearchHit,
   SessionSummary,
   TelegramConfigPatch,
   TelegramStatus,
@@ -232,6 +233,17 @@ export const api = {
         ? '/api/sessions'
         : `/api/sessions?archived=${filter === 'archived' ? 'true' : 'all'}`
     ),
+  searchSessions: (q: string) =>
+    request<{ hits: SessionSearchHit[] }>(`/api/sessions/search?q=${encodeURIComponent(q)}`),
+  forkSession: (id: string, payload?: { title?: string; up_to_message_id?: string }) =>
+    request<ChatSession>(`/api/sessions/${encodeURIComponent(id)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  clearSession: (id: string) =>
+    request<ChatSession>(`/api/sessions/${encodeURIComponent(id)}/clear`, {
+      method: 'POST',
+    }),
   createSession: (payload: {
     title?: string;
     workspace?: string;

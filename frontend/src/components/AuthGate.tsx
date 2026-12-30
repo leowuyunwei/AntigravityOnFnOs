@@ -198,7 +198,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           )}
         </form>
         <div className="mt-5 text-center text-[11px] text-slate-400 dark:text-slate-500">
-          Antigravity for fnOS · v0.1.46
+          Antigravity for fnOS · v0.1.47
         </div>
       </div>
     </div>

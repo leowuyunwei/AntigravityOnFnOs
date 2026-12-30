@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -92,6 +93,21 @@ type Summary struct {
 	Running        bool       `json:"running,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+// SearchHit describes a matching session returned by Store.Search.
+type SearchHit struct {
+	SessionID      string    `json:"session_id"`
+	Title          string    `json:"title"`
+	Channel        string    `json:"channel,omitempty"`
+	Workspace      string    `json:"workspace,omitempty"`
+	WorkspaceLabel string    `json:"workspace_label,omitempty"`
+	Archived       bool      `json:"archived,omitempty"`
+	Pinned         bool      `json:"pinned,omitempty"`
+	MessageID      string    `json:"message_id,omitempty"`
+	MatchRole      string    `json:"match_role,omitempty"` // title | workspace | user | assistant
+	Snippet        string    `json:"snippet,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type Store struct {
@@ -255,6 +271,213 @@ func (s *Store) AppendMessage(id string, msg Message) (*Session, error) {
 	}
 	return s.Update(id, func(sess *Session) {
 		sess.Messages = append(sess.Messages, msg)
+	})
+}
+
+// Search performs a case-insensitive substring search across accessible sessions,
+// returning at most one best hit per session sorted by recency.
+func (s *Store) Search(query string, include func(*Session) bool, includeHiddenProcess bool, limit int) []SearchHit {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	lq := strings.ToLower(q)
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	hits := make([]SearchHit, 0, limit)
+	for _, sess := range s.sessions {
+		if include != nil && !include(sess) {
+			continue
+		}
+		var (
+			matched   bool
+			msgID     string
+			matchRole string
+			snippet   string
+		)
+
+		// Prefer title match first.
+		if strings.Contains(strings.ToLower(sess.Title), lq) {
+			matched = true
+			matchRole = "title"
+			snippet = sess.Title
+		}
+
+		// Search messages newest-first so recent context surfaces first.
+		if !matched {
+			for i := len(sess.Messages) - 1; i >= 0; i-- {
+				m := sess.Messages[i]
+				if m.Content != "" && strings.Contains(strings.ToLower(m.Content), lq) {
+					matched = true
+					msgID = m.ID
+					matchRole = m.Role
+					snippet = makeSearchSnippet(m.Content, lq, 45, 55)
+					break
+				}
+				for _, att := range m.Attachments {
+					if att.Name != "" && strings.Contains(strings.ToLower(att.Name), lq) {
+						matched = true
+						msgID = m.ID
+						matchRole = m.Role
+						snippet = "附件: " + att.Name
+						break
+					}
+				}
+				if matched {
+					break
+				}
+				if includeHiddenProcess {
+					if m.Thinking != "" && strings.Contains(strings.ToLower(m.Thinking), lq) {
+						matched = true
+						msgID = m.ID
+						matchRole = m.Role
+						snippet = "思考: " + makeSearchSnippet(m.Thinking, lq, 40, 50)
+						break
+					}
+					for _, tc := range m.ToolCalls {
+						if tc.Name != "" && strings.Contains(strings.ToLower(tc.Name), lq) {
+							matched = true
+							msgID = m.ID
+							matchRole = m.Role
+							snippet = "工具: " + tc.Name
+							break
+						}
+					}
+					if matched {
+						break
+					}
+				}
+			}
+		}
+
+		if !matched && sess.Workspace != "" && strings.Contains(strings.ToLower(sess.Workspace), lq) {
+			matched = true
+			matchRole = "workspace"
+			snippet = sess.Workspace
+		}
+
+		if !matched {
+			continue
+		}
+
+		hits = append(hits, SearchHit{
+			SessionID: sess.ID,
+			Title:     sess.Title,
+			Channel:   sess.Channel,
+			Workspace: sess.Workspace,
+			Archived:  sess.Archived,
+			Pinned:    sess.Pinned,
+			MessageID: msgID,
+			MatchRole: matchRole,
+			Snippet:   snippet,
+			UpdatedAt: sess.UpdatedAt,
+		})
+	}
+
+	sort.Slice(hits, func(i, j int) bool {
+		return hits[i].UpdatedAt.After(hits[j].UpdatedAt)
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits
+}
+
+func makeSearchSnippet(text, lowerQuery string, beforeRunes, afterRunes int) string {
+	clean := strings.ReplaceAll(text, "\r\n", " ")
+	clean = strings.ReplaceAll(clean, "\n", " ")
+	clean = strings.TrimSpace(clean)
+	lowerClean := strings.ToLower(clean)
+	byteIdx := strings.Index(lowerClean, lowerQuery)
+	if byteIdx < 0 {
+		rs := []rune(clean)
+		if len(rs) > beforeRunes+afterRunes {
+			return string(rs[:beforeRunes+afterRunes]) + "…"
+		}
+		return clean
+	}
+	matchStartRune := len([]rune(lowerClean[:byteIdx]))
+	matchLenRune := len([]rune(lowerQuery))
+	rs := []rune(clean)
+	start := matchStartRune - beforeRunes
+	if start < 0 {
+		start = 0
+	}
+	end := matchStartRune + matchLenRune + afterRunes
+	if end > len(rs) {
+		end = len(rs)
+	}
+	var sb strings.Builder
+	if start > 0 {
+		sb.WriteString("…")
+	}
+	sb.WriteString(string(rs[start:end]))
+	if end < len(rs) {
+		sb.WriteString("…")
+	}
+	return sb.String()
+}
+
+// Fork creates a new independent session cloned from sourceID (optionally stopping after upToMessageID).
+func (s *Store) Fork(sourceID, newTitle, upToMessageID string) (*Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	src, ok := s.sessions[sourceID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cloned := cloneSession(src)
+	now := time.Now()
+	cloned.ID = newID()
+	cloned.ConversationID = ""
+	cloned.Channel = ""
+	cloned.Pinned = false
+	cloned.Archived = false
+	cloned.ArchivedAt = nil
+	cloned.CreatedAt = now
+	cloned.UpdatedAt = now
+	if newTitle != "" {
+		cloned.Title = newTitle
+	} else {
+		base := strings.TrimSpace(src.Title)
+		if base == "" {
+			base = "新对话"
+		}
+		cloned.Title = base + " (分支)"
+	}
+
+	if upToMessageID != "" {
+		cut := -1
+		for i, m := range cloned.Messages {
+			if m.ID == upToMessageID {
+				cut = i
+				break
+			}
+		}
+		if cut >= 0 {
+			cloned.Messages = cloned.Messages[:cut+1]
+		}
+	}
+
+	s.sessions[cloned.ID] = cloned
+	if err := s.saveLocked(); err != nil {
+		delete(s.sessions, cloned.ID)
+		return nil, err
+	}
+	return cloneSession(cloned), nil
+}
+
+// ClearMessages removes all messages and resets ConversationID while preserving session settings.
+func (s *Store) ClearMessages(id string) (*Session, error) {
+	return s.Update(id, func(sess *Session) {
+		sess.Messages = []Message{}
+		sess.ConversationID = ""
 	})
 }
 

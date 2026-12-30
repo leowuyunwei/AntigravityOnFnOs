@@ -39,6 +39,9 @@ import {
   ChevronUp,
   Bookmark,
   Trash2,
+  GitBranch,
+  MoreHorizontal,
+  Eraser,
 } from 'lucide-react';
 import { api, apiUrl, HTTPError, streamSessionChat, subscribeSessionStream } from '../api/client';
 import type {
@@ -535,6 +538,7 @@ interface ChatViewProps {
   isAdmin?: boolean;
   currentUser?: CurrentUser | null;
   searchTriggerNonce?: number;
+  jumpToMessage?: { sessionId: string; messageId: string; nonce: number } | null;
   onRefreshModels: () => void;
   onRefreshUsage?: () => void;
   onRefreshStatus: () => void;
@@ -546,6 +550,8 @@ interface ChatViewProps {
   onRenameSession?: (id: string, title: string) => Promise<void>;
   onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
   onPinSession?: (id: string, pinned: boolean) => Promise<void>;
+  onForkSession?: (id: string, upToMessageId?: string) => Promise<void>;
+  onClearSession?: (id: string) => Promise<void>;
   onOpenInTerminal: (workspace: string, conversationId?: string) => void;
   onGoToSettings: () => void;
   onGoToTerminal: () => void;
@@ -912,6 +918,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   isAdmin = true,
   currentUser,
   searchTriggerNonce = 0,
+  jumpToMessage = null,
   onRefreshModels,
   onRefreshUsage,
   onRefreshStatus,
@@ -920,6 +927,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onRenameSession,
   onArchiveSession,
   onPinSession,
+  onForkSession,
+  onClearSession,
   onOpenInTerminal,
   onGoToSettings,
   onGoToTerminal,
@@ -932,6 +941,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [pickerMode, setPickerMode] = useState<'workspace' | 'extra' | null>(null);
   const [scopedPickerOpen, setScopedPickerOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'plus' | 'model' | 'perm' | 'prompts' | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [confirmClearInMenu, setConfirmClearInMenu] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const lastJumpNonceRef = useRef<number>(0);
 
   // In-chat message search state
   const [searchOpen, setSearchOpen] = useState(false);
@@ -2155,6 +2170,88 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!moreMenuOpen) {
+      setConfirmClearInMenu(false);
+      return;
+    }
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!jumpToMessage || jumpToMessage.nonce === lastJumpNonceRef.current) return;
+    if (session?.id !== jumpToMessage.sessionId) return;
+    const el = msgRefs.current.get(jumpToMessage.messageId);
+    if (!el) return;
+    lastJumpNonceRef.current = jumpToMessage.nonce;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(jumpToMessage.messageId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMsgId(null);
+      highlightTimerRef.current = null;
+    }, 2200);
+  }, [jumpToMessage, session?.id, messages.length]);
+
+  const handleExportJSON = () => {
+    if (messages.length === 0) return;
+    const title = session?.title || '新对话';
+    const payload = {
+      title,
+      workspace: isScoped ? workspaceLabel : workspace,
+      model: isNovice
+        ? activeNovicePreset === 'work'
+          ? novicePresets.work.resolvedLabel
+          : novicePresets.chat.resolvedLabel
+        : selectionDisplay.fullTitle,
+      exported_at: new Date().toISOString(),
+      messages: messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        created_at: m.created_at,
+        ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments.map((a) => ({ name: a.name, size: a.size, is_image: a.is_image })) } : {}),
+        ...(!isNovice && m.thinking ? { thinking: m.thinking } : {}),
+        ...(!isNovice && m.tool_calls && m.tool_calls.length > 0 ? { tool_calls: m.tool_calls } : {}),
+        ...(!isNovice && m.usage ? { usage: m.usage } : {}),
+        ...(m.error ? { error: m.error } : {}),
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = title.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'chat';
+    a.href = url;
+    a.download = `${safeName}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const handleExportMarkdown = () => {
     if (messages.length === 0) return;
     const title = session?.title || '新对话';
@@ -2431,16 +2528,90 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
             )}
 
-            {messages.length > 0 && (
-              <button
-                type="button"
-                onClick={handleExportMarkdown}
-                className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
-                title="将当前对话导出为 Markdown 文件"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden sm:inline">导出</span>
-              </button>
+            {session && (
+              <div ref={moreMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  className={`flex shrink-0 items-center justify-center rounded-full border p-1.5 transition ${
+                    moreMenuOpen
+                      ? 'border-indigo-400 bg-indigo-50 text-indigo-600 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-300'
+                      : 'border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300'
+                  }`}
+                  title="更多会话操作"
+                  aria-label="更多会话操作"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+                {moreMenuOpen && (
+                  <div className="ui-pop-in absolute top-full right-0 z-30 mt-1.5 w-48 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                    {onForkSession && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          void onForkSession(session.id);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <GitBranch className="h-3.5 w-3.5 text-indigo-500" />
+                        <span>分支 / 复制对话</span>
+                      </button>
+                    )}
+                    {messages.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            handleExportMarkdown();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <Download className="h-3.5 w-3.5 text-emerald-500" />
+                          <span>导出 Markdown (.md)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            handleExportJSON();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-sky-500" />
+                          <span>导出 JSON (.json)</span>
+                        </button>
+                      </>
+                    )}
+                    {onClearSession && messages.length > 0 && !streaming && (
+                      <>
+                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!confirmClearInMenu) {
+                              setConfirmClearInMenu(true);
+                              return;
+                            }
+                            setMoreMenuOpen(false);
+                            setConfirmClearInMenu(false);
+                            void onClearSession(session.id);
+                          }}
+                          className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                            confirmClearInMenu
+                              ? 'bg-rose-600 font-medium text-white hover:bg-rose-500'
+                              : 'text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10'
+                          }`}
+                        >
+                          <Eraser className="h-3.5 w-3.5 shrink-0" />
+                          <span>{confirmClearInMenu ? '再次点击确认清空' : '清空消息记录'}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
 
             {isAdmin && (
@@ -2870,7 +3041,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 className={`flex rounded-2xl transition-all ${
                   msg.role === 'user' ? 'justify-end' : 'justify-start'
                 } ${
-                  isActiveMatch
+                  isActiveMatch || highlightedMsgId === msg.id
                     ? 'bg-indigo-50/40 ring-2 ring-indigo-500 ring-offset-2 dark:bg-indigo-500/5 dark:ring-offset-slate-950'
                     : isSearchMatch
                       ? 'ring-1 ring-amber-400/70'

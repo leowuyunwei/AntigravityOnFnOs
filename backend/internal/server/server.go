@@ -143,11 +143,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/uploads/{sessionId}/{filename}", s.requireAuth(s.handleServeUpload))
 
 	s.mux.HandleFunc("GET /api/sessions", s.requireAuth(s.handleListSessions))
+	s.mux.HandleFunc("GET /api/sessions/search", s.requireAuth(s.handleSearchSessions))
 	s.mux.HandleFunc("POST /api/sessions", s.requireAuth(s.handleCreateSession))
 	s.mux.HandleFunc("DELETE /api/sessions", s.requireAuth(s.handleClearArchivedSessions))
 	s.mux.HandleFunc("GET /api/sessions/{id}", s.requireAuth(s.handleGetSession))
 	s.mux.HandleFunc("PATCH /api/sessions/{id}", s.requireAuth(s.handleUpdateSession))
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.requireAuth(s.handleDeleteSession))
+	s.mux.HandleFunc("POST /api/sessions/{id}/fork", s.requireAuth(s.handleForkSession))
+	s.mux.HandleFunc("POST /api/sessions/{id}/clear", s.requireAuth(s.handleClearSession))
 	s.mux.HandleFunc("POST /api/sessions/{id}/chat", s.requireAuth(s.handleSessionChat))
 	s.mux.HandleFunc("GET /api/sessions/{id}/stream", s.requireAuth(s.handleSessionStream))
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.requireAuth(s.handleSessionCancel))
@@ -985,6 +988,136 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"hits": []session.SearchHit{}})
+		return
+	}
+	user := s.currentUser(r)
+	isNovice := s.isNoviceUser(user)
+	rootA := s.userWorkspaceRoot(user)
+	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
+
+	rawHits := s.sessStore.Search(q, func(sess *session.Session) bool {
+		return canAccessSession(user, sess)
+	}, !isNovice, 30)
+
+	hits := make([]session.SearchHit, 0, len(rawHits))
+	lq := strings.ToLower(q)
+	for _, h := range rawHits {
+		if rootA != "" {
+			h.WorkspaceLabel = fsapi.FormatWorkspaceLabel(rootA, h.Workspace)
+		}
+		if strictScoped {
+			if h.MatchRole == "workspace" && !strings.Contains(strings.ToLower(h.WorkspaceLabel), lq) {
+				continue
+			}
+			if h.MatchRole == "workspace" {
+				h.Snippet = h.WorkspaceLabel
+			}
+			h.Workspace = ""
+		}
+		hits = append(hits, h)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hits": hits})
+}
+
+func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sess, user, err := s.getAccessibleSession(r, id)
+	if err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var body struct {
+		Title         string `json:"title"`
+		UpToMessageID string `json:"up_to_message_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	forked, err := s.sessStore.Fork(sess.ID, strings.TrimSpace(body.Title), strings.TrimSpace(body.UpToMessageID))
+	if err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, s.decorateSessionForUser(user, forked))
+}
+
+func (s *Server) handleClearSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, user, err := s.getAccessibleSession(r, id)
+	if err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.runMgr.IsRunning(id) {
+		writeError(w, http.StatusConflict, "当前会话正在执行任务中，请先停止生成再清空记录")
+		return
+	}
+	s.agyMgr.CloseSession(id)
+	cleared, err := s.sessStore.ClearMessages(id)
+	if err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "会话不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.cleanupSessionUploads(id)
+	writeJSON(w, http.StatusOK, s.decorateSessionForUser(user, cleared))
+}
+
+func buildForkContextPrefix(msgs []session.Message) string {
+	const (
+		maxMessages   = 12
+		maxPerMsgRune = 600
+		maxTotalRune  = 5000
+	)
+	var lines []string
+	for i := len(msgs) - 1; i >= 0 && len(lines) < maxMessages; i-- {
+		m := msgs[i]
+		content := strings.TrimSpace(m.Content)
+		if content == "" {
+			continue
+		}
+		rs := []rune(content)
+		if len(rs) > maxPerMsgRune {
+			content = string(rs[:maxPerMsgRune]) + "…"
+		}
+		roleLabel := "助手"
+		if m.Role == "user" {
+			roleLabel = "用户"
+		}
+		lines = append(lines, roleLabel+": "+content)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	// Reverse back to chronological order.
+	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
+		lines[i], lines[j] = lines[j], lines[i]
+	}
+	body := strings.Join(lines, "\n\n")
+	if utf8.RuneCountInString(body) > maxTotalRune {
+		rs := []rune(body)
+		body = "…" + string(rs[len(rs)-maxTotalRune:])
+	}
+	return "<prior_conversation_context>\n" + body + "\n</prior_conversation_context>\n\n当前用户新消息：\n"
+}
+
 func (s *Server) handleClearArchivedSessions(w http.ResponseWriter, r *http.Request) {
 	archivedParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("archived")))
 	if archivedParam != "true" && archivedParam != "1" {
@@ -1127,6 +1260,12 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Capture prior messages on a forked session so the new ACP conversation inherits context.
+	priorContextPrefix := ""
+	if sess.ConversationID == "" && len(sess.Messages) > 0 {
+		priorContextPrefix = buildForkContextPrefix(sess.Messages)
+	}
+
 	// Persist user message immediately
 	if _, err := s.sessStore.AppendMessage(id, session.Message{
 		Role:        "user",
@@ -1140,6 +1279,9 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 
 	// Build effective prompt + extraDirs when attachments are included
 	effectivePrompt := prompt
+	if priorContextPrefix != "" {
+		effectivePrompt = priorContextPrefix + effectivePrompt
+	}
 	effectiveExtraDirs := append([]string(nil), sess.ExtraDirs...)
 	if len(cleanAttachments) > 0 {
 		var sb strings.Builder

@@ -8,6 +8,7 @@ import { TerminalView } from './components/TerminalView';
 import { SettingsView } from './components/SettingsView';
 import { ScopedWorkspaceModal } from './components/ScopedWorkspaceModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { QuickSearchModal } from './components/QuickSearchModal';
 import { resolveNovicePresets, type NovicePresetId } from './utils/modelCatalog';
 import type {
   ActiveTab,
@@ -63,6 +64,12 @@ export default function App() {
   const [usageLoading, setUsageLoading] = useState(false);
   const [scopedCreateOpen, setScopedCreateOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [jumpToMessage, setJumpToMessage] = useState<{
+    sessionId: string;
+    messageId: string;
+    nonce: number;
+  } | null>(null);
   const [searchTriggerNonce, setSearchTriggerNonce] = useState(0);
   const [toast, setToast] = useState<{
     message: string;
@@ -399,14 +406,7 @@ export default function App() {
         handleNewSession();
       } else if (!e.shiftKey && key === 'k') {
         e.preventDefault();
-        setSidebarCollapsed(false);
-        if (window.innerWidth < 1024) {
-          setMobileMenuOpen(true);
-        }
-        requestAnimationFrame(() => {
-          sidebarSearchRef.current?.focus();
-          sidebarSearchRef.current?.select();
-        });
+        setQuickSearchOpen(true);
       } else if (e.shiftKey && key === 'f') {
         if (activeTab === 'chat') {
           e.preventDefault();
@@ -505,15 +505,57 @@ export default function App() {
   }, [refreshSessionsList, showToast]);
 
   const handleQuickSearch = useCallback(() => {
-    setSidebarCollapsed(false);
-    if (window.innerWidth < 1024) {
-      setMobileMenuOpen(true);
-    }
-    requestAnimationFrame(() => {
-      sidebarSearchRef.current?.focus();
-      sidebarSearchRef.current?.select();
-    });
+    setQuickSearchOpen(true);
   }, []);
+
+  const handleSelectSearchHit = useCallback(
+    async (sessionId: string, messageId?: string) => {
+      await handleSelectSession(sessionId);
+      if (messageId) {
+        setJumpToMessage({ sessionId, messageId, nonce: Date.now() });
+      }
+      setMobileMenuOpen(false);
+    },
+    [handleSelectSession]
+  );
+
+  const handleForkSession = useCallback(
+    async (id: string, upToMessageId?: string) => {
+      const seq = ++selectSeqRef.current;
+      try {
+        const forked = await api.forkSession(
+          id,
+          upToMessageId ? { up_to_message_id: upToMessageId } : undefined
+        );
+        if (selectSeqRef.current === seq) {
+          setActiveSession(forked);
+        }
+        setSessionFilter('active');
+        sessionFilterRef.current = 'active';
+        await refreshSessionsList('active');
+        showToast('已创建分支对话');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '创建分支失败');
+      }
+    },
+    [refreshSessionsList, showToast]
+  );
+
+  const handleClearSession = useCallback(
+    async (id: string) => {
+      try {
+        const cleared = await api.clearSession(id);
+        if (activeSessionIdRef.current === id) {
+          setActiveSession(cleared);
+        }
+        await refreshSessionsList();
+        showToast('已清空对话记录');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '清空失败');
+      }
+    },
+    [refreshSessionsList, showToast]
+  );
 
   const handleDeleteSession = async (id: string) => {
     const seq = ++selectSeqRef.current;
@@ -722,6 +764,7 @@ export default function App() {
             isAdmin={isAdmin}
             currentUser={auth.user ?? null}
             searchTriggerNonce={searchTriggerNonce}
+            jumpToMessage={jumpToMessage}
             onRefreshModels={() => void refreshModels(true)}
             onRefreshUsage={() => void refreshUsage(true)}
             onRefreshStatus={async () => {
@@ -737,6 +780,8 @@ export default function App() {
             onRenameSession={handleRenameSession}
             onArchiveSession={handleArchiveSession}
             onPinSession={handlePinSession}
+            onForkSession={handleForkSession}
+            onClearSession={handleClearSession}
             onOpenInTerminal={handleOpenInTerminal}
             onGoToSettings={() => isAdmin && setActiveTab('settings')}
             onGoToTerminal={handleOpenLoginTerminal}
@@ -797,6 +842,19 @@ export default function App() {
             throw new Error('创建对话失败，请稍后重试');
           }
         }}
+      />
+
+      <QuickSearchModal
+        open={quickSearchOpen}
+        sessions={sessions}
+        isAdmin={isAdmin}
+        workspaceScoped={Boolean(settings?.workspace_scoped)}
+        onSelectSession={(sid, mid) => void handleSelectSearchHit(sid, mid)}
+        onNewSession={handleNewSession}
+        onGoToTerminal={() => isAdmin && setActiveTab('terminal')}
+        onGoToSettings={() => isAdmin && setActiveTab('settings')}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onClose={() => setQuickSearchOpen(false)}
       />
 
       <ShortcutsModal
