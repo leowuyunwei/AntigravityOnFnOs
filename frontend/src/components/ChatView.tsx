@@ -366,6 +366,8 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const lang = langMatch ? langMatch[1] : '';
   const rawCode = extractReactText(childEl ? childEl.props.children : children).replace(/\n$/, '');
   const lineCount = rawCode ? rawCode.split('\n').length : 0;
+  const isLong = lineCount > 28;
+  const [collapsed, setCollapsed] = useState(isLong);
 
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-100/90 dark:border-slate-700/80 dark:bg-[#0b1120]">
@@ -380,15 +382,54 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
             </span>
           )}
         </div>
-        <CopyButton
-          text={rawCode}
-          title="复制代码"
-          className="text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-        />
+        <div className="flex shrink-0 items-center gap-1">
+          {isLong && (
+            <button
+              type="button"
+              onClick={() => setCollapsed((v) => !v)}
+              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-600 transition hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            >
+              {collapsed ? (
+                <>
+                  <ChevronDown className="h-3 w-3" />
+                  <span>展开</span>
+                </>
+              ) : (
+                <>
+                  <ChevronUp className="h-3 w-3" />
+                  <span>收起</span>
+                </>
+              )}
+            </button>
+          )}
+          <CopyButton
+            text={rawCode}
+            title="复制代码"
+            className="text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          />
+        </div>
       </div>
-      <pre className="code-block-pre overflow-x-auto px-3.5 py-3 text-[0.82rem] leading-relaxed text-slate-900 dark:text-slate-200">
-        {children}
-      </pre>
+      <div className="relative">
+        <pre
+          className={`code-block-pre overflow-x-auto px-3.5 py-3 text-[0.82rem] leading-relaxed text-slate-900 dark:text-slate-200 ${
+            collapsed ? 'max-h-72 overflow-y-hidden' : ''
+          }`}
+        >
+          {children}
+        </pre>
+        {collapsed && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-center bg-gradient-to-t from-slate-100 via-slate-100/90 to-transparent pt-12 pb-2.5 dark:from-[#0b1120] dark:via-[#0b1120]/90">
+            <button
+              type="button"
+              onClick={() => setCollapsed(false)}
+              className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-slate-300/90 bg-white/95 px-3 py-1 text-[11px] font-medium text-slate-700 shadow-xs transition hover:border-indigo-400 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:border-indigo-500/60 dark:hover:text-indigo-300"
+            >
+              <ChevronDown className="h-3 w-3" />
+              <span>展开全部 ({lineCount} 行)</span>
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
@@ -457,6 +498,31 @@ function formatMsgTime(iso?: string): string {
   const mo = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${mo}-${day} ${hh}:${mm}`;
+}
+
+function getDayKey(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatDateDivider(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - targetStart) / 86400000);
+  if (diffDays === 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
 interface ChatViewProps {
@@ -1892,6 +1958,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [messages, draftMsg]
   );
 
+  const hasMultipleDays = useMemo(() => {
+    const keys = new Set<string>();
+    for (const m of displayedMessages) {
+      const k = getDayKey(m.created_at);
+      if (k) {
+        keys.add(k);
+        if (keys.size > 1) return true;
+      }
+    }
+    return false;
+  }, [displayedMessages]);
+
   const searchMatches = useMemo(() => {
     if (!searchOpen) return [] as string[];
     const q = searchQuery.trim().toLowerCase();
@@ -1947,6 +2025,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const el = msgRefs.current.get(activeSearchMatchId);
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [activeSearchMatchId]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [searchOpen]);
 
   const handleOpenSearch = () => {
     setSearchOpen(true);
@@ -2755,9 +2844,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
               const isStreamingMsg = msg.id.startsWith('stream-');
               const isSearchMatch = searchMatchSet.has(msg.id);
               const isActiveMatch = activeSearchMatchId === msg.id;
+              const curDay = hasMultipleDays ? getDayKey(msg.created_at) : '';
+              const prevDay =
+                hasMultipleDays && msgIdx > 0
+                  ? getDayKey(displayedMessages[msgIdx - 1].created_at)
+                  : '';
+              const showDateDivider = Boolean(curDay && (msgIdx === 0 || curDay !== prevDay));
               return (
+              <React.Fragment key={msg.id}>
+              {showDateDivider && (
+                <div className="flex items-center justify-center py-1">
+                  <span className="rounded-full border border-slate-200/80 bg-white/85 px-3 py-0.5 text-[11px] font-medium text-slate-500 shadow-2xs dark:border-slate-800 dark:bg-slate-900/85 dark:text-slate-400">
+                    {formatDateDivider(msg.created_at)}
+                  </span>
+                </div>
+              )}
               <div
-                key={msg.id}
                 ref={(el) => {
                   if (el) {
                     msgRefs.current.set(msg.id, el);
@@ -2765,11 +2867,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     msgRefs.current.delete(msg.id);
                   }
                 }}
-                className={`flex rounded-2xl transition-shadow ${
+                className={`flex rounded-2xl transition-all ${
                   msg.role === 'user' ? 'justify-end' : 'justify-start'
                 } ${
                   isActiveMatch
-                    ? 'ring-2 ring-indigo-500 ring-offset-2 dark:ring-offset-slate-950'
+                    ? 'bg-indigo-50/40 ring-2 ring-indigo-500 ring-offset-2 dark:bg-indigo-500/5 dark:ring-offset-slate-950'
                     : isSearchMatch
                       ? 'ring-1 ring-amber-400/70'
                       : ''
@@ -3076,6 +3178,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 )}
               </div>
+              </React.Fragment>
               );
             })
           )}
@@ -3101,10 +3204,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={() => scrollToBottom('smooth')}
             aria-label="回到底部"
-            className="ui-fade-up absolute right-4 bottom-3 z-20 flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-md backdrop-blur transition hover:border-indigo-300 hover:text-indigo-600 sm:right-6 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:border-indigo-500/60 dark:hover:text-indigo-300"
+            className={`ui-fade-up absolute right-4 bottom-3 z-20 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium shadow-md backdrop-blur transition sm:right-6 ${
+              streaming
+                ? 'border-indigo-300 bg-indigo-600 text-white hover:bg-indigo-500 dark:border-indigo-500/60 dark:bg-indigo-500 dark:hover:bg-indigo-400'
+                : 'border-slate-200 bg-white/95 text-slate-700 hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:border-indigo-500/60 dark:hover:text-indigo-300'
+            }`}
           >
+            {streaming && (
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+            )}
             <ArrowDown className="h-3.5 w-3.5" />
-            <span>回到底部</span>
+            <span>{streaming ? '正在生成 · 回到底部' : '回到底部'}</span>
           </button>
         )}
       </div>

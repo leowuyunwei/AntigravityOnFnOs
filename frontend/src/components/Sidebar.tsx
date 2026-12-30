@@ -299,7 +299,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
             Antigravity
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.43</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.44</div>
         </div>
         {onToggleCollapse && (
           <button
