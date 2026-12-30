@@ -10,14 +10,16 @@ import {
   Sparkles,
   Info,
   LogIn,
+  X,
+  Zap,
 } from 'lucide-react';
 import { api, wsUrl } from '../api/client';
-import type { AppSettings, TerminalLaunchRequest, ThemeMode } from '../types';
+import type { AppSettings, TerminalLaunchRequest } from '../types';
 import { DirPickerModal } from './DirPickerModal';
 
 interface TerminalViewProps {
   settings: AppSettings | null;
-  theme: ThemeMode;
+  theme: 'light' | 'dark';
   launchRequest: TerminalLaunchRequest | null;
   onStatusRefresh: () => void;
 }
@@ -87,6 +89,14 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [pasteError, setPasteError] = useState('');
+  const [quickCmdOpen, setQuickCmdOpen] = useState(false);
+  const [tipDismissed, setTipDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('agy_term_tip_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [fontSize, setFontSize] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('agy_term_font_size'));
@@ -96,6 +106,25 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     }
     return window.innerWidth < 768 ? 12 : 13.5;
   });
+  const quickCmdRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!quickCmdOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (quickCmdRef.current && !quickCmdRef.current.contains(e.target as Node)) {
+        setQuickCmdOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQuickCmdOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [quickCmdOpen]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -400,6 +429,50 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             </span>
           </span>
 
+          {connState === 'connected' && (mode === 'shell' || mode === 'agy') && (
+            <div ref={quickCmdRef} className="relative hidden sm:block">
+              <button
+                type="button"
+                onClick={() => setQuickCmdOpen((v) => !v)}
+                title="插入常用快捷命令"
+                className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span>快捷</span>
+              </button>
+              {quickCmdOpen && (
+                <div className="ui-pop-in absolute top-full right-0 z-30 mt-1.5 w-48 rounded-xl border border-slate-200 bg-white p-1 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  {(mode === 'shell'
+                    ? [
+                        { label: '查询额度 (agy usage)', cmd: 'agy usage\r' },
+                        { label: '模型列表 (agy models)', cmd: 'agy models\r' },
+                        { label: '查看版本 (agy --version)', cmd: 'agy --version\r' },
+                        { label: '清屏 (clear)', cmd: 'clear\r' },
+                      ]
+                    : [
+                        { label: '配额用量 (/usage)', cmd: '/usage\r' },
+                        { label: '切换模型 (/model)', cmd: '/model\r' },
+                        { label: '查看状态 (/status)', cmd: '/status\r' },
+                        { label: '查看变更 (/diff)', cmd: '/diff\r' },
+                      ]
+                  ).map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        sendKey(item.cmd);
+                        setQuickCmdOpen(false);
+                      }}
+                      className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:bg-indigo-50 hover:text-indigo-700 dark:text-slate-200 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             onClick={() => setFontSize((s) => Math.max(10, s - 1))}
             disabled={fontSize <= 10}
@@ -407,6 +480,14 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             className="hidden rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-40 sm:inline-flex dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             A-
+          </button>
+          <button
+            type="button"
+            onClick={() => setFontSize(13.5)}
+            title="点击恢复默认字号 (13.5px)"
+            className="hidden rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1.5 font-mono text-[11px] text-slate-500 tabular-nums hover:border-indigo-300 hover:text-indigo-600 sm:inline-flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:text-indigo-300"
+          >
+            {fontSize}px
           </button>
           <button
             onClick={() => setFontSize((s) => Math.min(20, s + 1))}
@@ -437,15 +518,35 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         </div>
       </header>
 
-      {/* Helpful tip for NAS headless OAuth */}
-      <div className="hidden items-center gap-2 border-b border-slate-200/80 bg-slate-100/70 px-4 py-1.5 text-[11px] text-slate-600 sm:flex dark:border-slate-800/70 dark:bg-slate-900/40 dark:text-slate-400">
-        <Info className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
-        <span>
-          首次登录或使用 <code className="text-slate-800 dark:text-slate-300">/mcp</code>、
-          <code className="text-slate-800 dark:text-slate-300">/skills</code>、
-          <code className="text-slate-800 dark:text-slate-300">/diff</code> 等 TUI 命令请直接在此交互；已自动注入设置中心的代理与隔离 HOME 目录。
-        </span>
-      </div>
+      {/* Helpful tip for NAS headless OAuth (dismissible) */}
+      {!tipDismissed && (
+        <div className="hidden items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-100/70 px-4 py-1.5 text-[11px] text-slate-600 sm:flex dark:border-slate-800/70 dark:bg-slate-900/40 dark:text-slate-400">
+          <div className="flex min-w-0 items-center gap-2">
+            <Info className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+            <span className="truncate">
+              首次登录或使用 <code className="text-slate-800 dark:text-slate-300">/mcp</code>、
+              <code className="text-slate-800 dark:text-slate-300">/skills</code>、
+              <code className="text-slate-800 dark:text-slate-300">/diff</code> 等 TUI 命令请直接在此交互；已自动注入设置中心的代理与隔离 HOME 目录。
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setTipDismissed(true);
+              try {
+                window.localStorage.setItem('agy_term_tip_dismissed', '1');
+              } catch {
+                // ignore
+              }
+            }}
+            title="隐藏提示"
+            aria-label="隐藏提示"
+            className="shrink-0 rounded p-0.5 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* XTerm mount */}
       <div

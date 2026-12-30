@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck, ArrowRight, Sun, Moon, Eye, EyeOff } from 'lucide-react';
+import { Lock, ShieldCheck, ArrowRight, Sun, Moon, Monitor, Eye, EyeOff } from 'lucide-react';
 import { api } from '../api/client';
 import type { ThemeMode } from '../types';
 
@@ -60,11 +60,25 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       <div className="pointer-events-none absolute -right-20 -bottom-24 h-80 w-80 rounded-full bg-sky-400/12 blur-3xl dark:bg-sky-500/10" />
       <button
         onClick={onToggleTheme}
-        title={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
+        title={
+          theme === 'light'
+            ? '当前浅色 · 点击切换深色'
+            : theme === 'dark'
+              ? '当前深色 · 点击跟随系统'
+              : '当前跟随系统 · 点击切换浅色'
+        }
         className="absolute right-4 top-4 z-10 flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm backdrop-blur transition hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300 dark:hover:bg-slate-800"
       >
-        {theme === 'light' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5 text-amber-400" />}
-        <span>{theme === 'light' ? '深色模式' : '浅色模式'}</span>
+        {theme === 'light' ? (
+          <Sun className="h-3.5 w-3.5 text-amber-500" />
+        ) : theme === 'dark' ? (
+          <Moon className="h-3.5 w-3.5 text-indigo-400" />
+        ) : (
+          <Monitor className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400" />
+        )}
+        <span>
+          {theme === 'light' ? '浅色模式' : theme === 'dark' ? '深色模式' : '跟随系统'}
+        </span>
       </button>
 
       <div className="ui-pop-in relative z-10 my-auto w-full max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-8 shadow-xl ring-1 ring-slate-900/5 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/90 dark:ring-white/5 dark:shadow-2xl">
@@ -184,7 +198,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           )}
         </form>
         <div className="mt-5 text-center text-[11px] text-slate-400 dark:text-slate-500">
-          Antigravity for fnOS · v0.1.45
+          Antigravity for fnOS · v0.1.46
         </div>
       </div>
     </div>

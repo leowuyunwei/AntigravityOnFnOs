@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Menu, Plus, Sun, Moon, X } from 'lucide-react';
+import { Menu, Plus, Sun, Moon, Monitor, X } from 'lucide-react';
 import { api } from './api/client';
 import { AuthGate } from './components/AuthGate';
 import { Sidebar } from './components/Sidebar';
@@ -25,11 +25,19 @@ import type {
 function readInitialTheme(): ThemeMode {
   try {
     const saved = window.localStorage.getItem('agy_theme');
-    if (saved === 'dark' || saved === 'light') return saved;
+    if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
   } catch {
     // ignore
   }
   return 'light';
+}
+
+function readSystemDark(): boolean {
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  } catch {
+    return false;
+  }
 }
 
 function readInitialSidebarCollapsed(): boolean {
@@ -42,6 +50,7 @@ function readInitialSidebarCollapsed(): boolean {
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [systemDark, setSystemDark] = useState<boolean>(readSystemDark);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
@@ -127,13 +136,28 @@ export default function App() {
   }, [auth?.authenticated, isAdmin, activeTab]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+      setSystemDark(mq.matches);
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  const resolvedTheme: 'light' | 'dark' =
+    theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', resolvedTheme === 'dark');
     try {
       window.localStorage.setItem('agy_theme', theme);
     } catch {
       // ignore
     }
-  }, [theme]);
+  }, [theme, resolvedTheme]);
 
   useEffect(() => {
     try {
@@ -144,7 +168,9 @@ export default function App() {
   }, [sidebarCollapsed]);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+    setTheme((prev) =>
+      prev === 'light' ? 'dark' : prev === 'dark' ? 'system' : 'light'
+    );
   }, []);
 
   const loadAuth = useCallback(async () => {
@@ -618,13 +644,21 @@ export default function App() {
 
         <button
           onClick={toggleTheme}
-          title={theme === 'light' ? '深色模式' : '浅色模式'}
+          title={
+            theme === 'light'
+              ? '浅色模式（点击切深色）'
+              : theme === 'dark'
+                ? '深色模式（点击跟随系统）'
+                : '跟随系统（点击切浅色）'
+          }
           className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
         >
           {theme === 'light' ? (
-            <Moon className="h-4 w-4" />
+            <Sun className="h-4 w-4 text-amber-500" />
+          ) : theme === 'dark' ? (
+            <Moon className="h-4 w-4 text-indigo-400" />
           ) : (
-            <Sun className="h-4 w-4 text-amber-400" />
+            <Monitor className="h-4 w-4 text-sky-500 dark:text-sky-400" />
           )}
         </button>
       </div>
@@ -712,7 +746,7 @@ export default function App() {
         {isAdmin && activeTab === 'terminal' && (
           <TerminalView
             settings={settings}
-            theme={theme}
+            theme={resolvedTheme}
             launchRequest={termLaunch}
             onStatusRefresh={async () => {
               try {

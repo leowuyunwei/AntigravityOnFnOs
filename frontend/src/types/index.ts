@@ -1,5 +1,5 @@
 export type ActiveTab = 'chat' | 'terminal' | 'settings';
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type PermissionMode = 'default' | 'accept-edits' | 'auto-safe' | 'plan' | 'bypass';
 export type UserMode = 'expert' | 'novice';

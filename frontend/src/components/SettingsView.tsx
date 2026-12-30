@@ -643,7 +643,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleCopyDiagnostics = async () => {
     const lines = [
       '=== Antigravity for fnOS 诊断信息 ===',
-      'App Version: 0.1.45',
+      'App Version: 0.1.46',
       `CLI Installed: ${agyStatus?.installed ? 'yes' : 'no'}`,
       `CLI Version: ${agyStatus?.version || 'unknown'}`,
       `CLI Latest: ${agyStatus?.latest_version || 'unknown'}`,
@@ -949,6 +949,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
 
           {/* 1. CLI 与环境 */}
+          {activeTab === 'cli' && (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">CLI 状态</div>
+                <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      agyStatus?.installed ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  <span className="truncate font-mono">
+                    {agyStatus?.installed ? agyStatus.version || '已安装' : '未安装'}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">账号登录</div>
+                <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      agyStatus?.authenticated ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  <span className="truncate">
+                    {agyStatus?.authenticated ? '已登录' : '待登录'}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">热会话连接</div>
+                <div className="mt-1 flex items-baseline gap-1 text-xs font-semibold text-slate-900 tabular-nums dark:text-white">
+                  <span>{agyStatus?.warm_sessions?.length ?? 0} 个</span>
+                  <span className="text-[10px] font-normal text-slate-400">
+                    ({form.persistent_idle_minutes}m)
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">在线通道</div>
+                <div className="mt-1 text-xs font-semibold text-slate-900 tabular-nums dark:text-white">
+                  {
+                    [
+                      qqInfo.connected,
+                      wechatInfo.connected,
+                      tgInfo.connected,
+                      Boolean(rcStatus?.running),
+                    ].filter(Boolean).length
+                  }{' '}
+                  个在线
+                </div>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'cli' && (
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
               <div className="mb-4 flex items-center justify-between">
@@ -1832,6 +1886,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 lg:w-auto lg:shrink-0 lg:flex-nowrap">
                           <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              aria-hidden="true"
+                              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                                userMode === 'novice'
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                  : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300'
+                              }`}
+                            >
+                              {displayLabel.slice(0, 1).toUpperCase()}
+                            </span>
                             <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
                               {displayLabel}
                             </span>
@@ -2121,6 +2185,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </section>
           )}
         </div>
+
+        {isDirty && currentCat.hasSave && (
+          <div className="ui-fade-up sticky bottom-3 z-20 mx-auto mt-2 flex max-w-3xl items-center justify-between gap-3 rounded-2xl border border-amber-300/90 bg-amber-50/95 px-4 py-2.5 shadow-lg backdrop-blur dark:border-amber-500/40 dark:bg-slate-900/95">
+            <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-amber-900 dark:text-amber-200">
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
+              <span className="truncate">有未保存的设置更改</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDiscard}
+                disabled={saving}
+                className="flex items-center gap-1 rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 transition hover:bg-amber-100/70 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>还原</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving}
+                className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                <span>立即保存</span>
+              </button>
+            </div>
+          </div>
+        )}
       </main>
 
       <DirPickerModal

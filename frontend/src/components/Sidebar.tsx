@@ -11,6 +11,7 @@ import {
   Globe,
   Sun,
   Moon,
+  Monitor,
   X,
   Loader2,
   User,
@@ -344,7 +345,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
             Antigravity
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.45</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.46</div>
         </div>
         {onToggleCollapse && (
           <button
@@ -938,17 +939,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <button
             onClick={onToggleTheme}
+            title={
+              theme === 'light'
+                ? '当前浅色 · 点击切换深色'
+                : theme === 'dark'
+                  ? '当前深色 · 点击跟随系统'
+                  : '当前跟随系统 · 点击切换浅色'
+            }
             className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2 text-xs text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 md:py-1.5 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             {theme === 'light' ? (
               <>
-                <Moon className="h-3.5 w-3.5" />
+                <Sun className="h-3.5 w-3.5 text-amber-500" />
+                <span>浅色</span>
+              </>
+            ) : theme === 'dark' ? (
+              <>
+                <Moon className="h-3.5 w-3.5 text-indigo-400" />
                 <span>深色</span>
               </>
             ) : (
               <>
-                <Sun className="h-3.5 w-3.5 text-amber-400" />
-                <span>浅色</span>
+                <Monitor className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400" />
+                <span>自动</span>
               </>
             )}
           </button>
@@ -1124,14 +1137,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onToggleTheme}
-          title={theme === 'light' ? '深色模式' : '浅色模式'}
-          aria-label={theme === 'light' ? '深色模式' : '浅色模式'}
+          title={
+            theme === 'light'
+              ? '当前浅色 · 点击切换深色'
+              : theme === 'dark'
+                ? '当前深色 · 点击跟随系统'
+                : '当前跟随系统 · 点击切换浅色'
+          }
+          aria-label="切换主题模式"
           className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
         >
           {theme === 'light' ? (
-            <Moon className="h-4 w-4" />
+            <Sun className="h-4 w-4 text-amber-500" />
+          ) : theme === 'dark' ? (
+            <Moon className="h-4 w-4 text-indigo-400" />
           ) : (
-            <Sun className="h-4 w-4 text-amber-400" />
+            <Monitor className="h-4 w-4 text-sky-500 dark:text-sky-400" />
           )}
         </button>
 
