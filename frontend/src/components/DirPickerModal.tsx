@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Folder, FolderOpen, HardDrive, ArrowUp, X, Check, Eye, EyeOff, Search } from 'lucide-react';
+import {
+  Folder,
+  FolderOpen,
+  HardDrive,
+  ArrowUp,
+  X,
+  Check,
+  Eye,
+  EyeOff,
+  Search,
+  ChevronRight,
+} from 'lucide-react';
 import { api } from '../api/client';
 import type { BrowseResponse } from '../types';
 
@@ -72,6 +83,19 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
     return data.entries.filter((entry) => entry.name.toLowerCase().includes(q));
   }, [data, filterQuery]);
 
+  const breadcrumbs = useMemo(() => {
+    const p = data?.path || '';
+    if (!p || !p.startsWith('/')) return [] as { label: string; path: string }[];
+    const parts = p.split('/').filter(Boolean);
+    const items: { label: string; path: string }[] = [{ label: '/', path: '/' }];
+    let acc = '';
+    for (const part of parts) {
+      acc += '/' + part;
+      items.push({ label: part, path: acc });
+    }
+    return items;
+  }, [data?.path]);
+
   if (!open) return null;
 
   return (
@@ -117,6 +141,39 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
                 <span>{root.label}</span>
               </button>
             ))}
+          </div>
+        )}
+
+        {/* Breadcrumb navigation */}
+        {breadcrumbs.length > 0 && (
+          <div className="flex items-center gap-0.5 overflow-x-auto border-b border-slate-200/80 bg-white px-5 py-1.5 text-[11px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden dark:border-slate-800/80 dark:bg-slate-900/50">
+            {breadcrumbs.map((crumb, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <React.Fragment key={crumb.path}>
+                  {idx > 0 && (
+                    <ChevronRight className="h-3 w-3 shrink-0 text-slate-300 dark:text-slate-600" />
+                  )}
+                  <button
+                    type="button"
+                    disabled={loading || isLast}
+                    onClick={() => loadDir(crumb.path)}
+                    className={`shrink-0 rounded px-1.5 py-0.5 font-mono transition ${
+                      isLast
+                        ? 'cursor-default font-semibold text-slate-800 dark:text-slate-100'
+                        : 'text-slate-500 hover:bg-slate-100 hover:text-indigo-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-indigo-300'
+                    }`}
+                  >
+                    {crumb.label}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+            {!loading && data && (
+              <span className="ml-auto shrink-0 pl-2 text-[10px] text-slate-400 tabular-nums dark:text-slate-500">
+                {filteredEntries.length} 个目录
+              </span>
+            )}
           </div>
         )}
 
@@ -189,7 +246,14 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
           )}
 
           {loading ? (
-            <div className="py-12 text-center text-xs text-slate-400">正在读取目录...</div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="ui-skeleton h-9 rounded-lg border border-slate-100 dark:border-slate-800/60"
+                />
+              ))}
+            </div>
           ) : filteredEntries.length > 0 ? (
             <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
               {filteredEntries.map((entry) => (

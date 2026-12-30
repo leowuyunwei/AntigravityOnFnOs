@@ -110,6 +110,22 @@ function getDateGroup(iso?: string): DateGroupKey {
   return 'earlier';
 }
 
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const now = new Date();
+  const diffSec = Math.floor((now.getTime() - ts) / 1000);
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (ts >= todayStart) return `${Math.floor(diffSec / 3600)}小时前`;
+  const yesterdayStart = todayStart - 86400000;
+  if (ts >= yesterdayStart) return '昨天';
+  const d = new Date(ts);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 const QQPenguinIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
   <svg
     viewBox="0 0 24 24"
@@ -163,6 +179,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const isNovice = userMode === 'novice';
   const [searchQuery, setSearchQuery] = useState('');
+  const [channelFilter, setChannelFilter] = useState<'all' | 'web' | 'qq' | 'wechat' | 'telegram'>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -199,6 +216,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setEditingId(null);
     setEditingTitle('');
     setConfirmDeleteId(null);
+    setChannelFilter('all');
   }, [sessionFilter]);
 
   useEffect(() => {
@@ -254,20 +272,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onDeleteSession(id);
   };
 
+  const availableChannels = useMemo(() => {
+    let hasQQ = false;
+    let hasWeChat = false;
+    let hasTelegram = false;
+    for (const sess of sessions) {
+      const { isQQSession, isWeChatSession, isTelegramSession } = getSessionDisplayParts(sess);
+      if (isQQSession) hasQQ = true;
+      else if (isWeChatSession) hasWeChat = true;
+      else if (isTelegramSession) hasTelegram = true;
+    }
+    return { hasQQ, hasWeChat, hasTelegram, hasAnyBot: hasQQ || hasWeChat || hasTelegram };
+  }, [sessions]);
+
+  useEffect(() => {
+    if (channelFilter === 'qq' && !availableChannels.hasQQ) setChannelFilter('all');
+    else if (channelFilter === 'wechat' && !availableChannels.hasWeChat) setChannelFilter('all');
+    else if (channelFilter === 'telegram' && !availableChannels.hasTelegram) setChannelFilter('all');
+  }, [channelFilter, availableChannels]);
+
   const groupedSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? sessions.filter((sess) => {
-          const { rawTitle, displayTitle } = getSessionDisplayParts(sess);
-          return (
-            displayTitle.toLowerCase().includes(q) ||
-            rawTitle.toLowerCase().includes(q) ||
-            (workspaceScoped
-              ? (sess.workspace_label || workspaceRootName || '').toLowerCase().includes(q)
-              : (sess.workspace || '').toLowerCase().includes(q))
-          );
-        })
-      : sessions;
+    const filtered = sessions.filter((sess) => {
+      const { rawTitle, displayTitle, isQQSession, isWeChatSession, isTelegramSession } =
+        getSessionDisplayParts(sess);
+      if (channelFilter !== 'all') {
+        if (channelFilter === 'qq' && !isQQSession) return false;
+        if (channelFilter === 'wechat' && !isWeChatSession) return false;
+        if (channelFilter === 'telegram' && !isTelegramSession) return false;
+        if (channelFilter === 'web' && (isQQSession || isWeChatSession || isTelegramSession)) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        displayTitle.toLowerCase().includes(q) ||
+        rawTitle.toLowerCase().includes(q) ||
+        (workspaceScoped
+          ? (sess.workspace_label || workspaceRootName || '').toLowerCase().includes(q)
+          : (sess.workspace || '').toLowerCase().includes(q))
+      );
+    });
 
     const groups: Record<DateGroupKey, SessionSummary[]> = {
       pinned: [],
@@ -286,7 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (['pinned', 'today', 'week', 'earlier'] as DateGroupKey[])
       .filter((key) => groups[key].length > 0)
       .map((key) => ({ key, label: DATE_GROUP_LABELS[key], items: groups[key] }));
-  }, [sessions, searchQuery, sessionFilter, workspaceScoped, workspaceRootName]);
+  }, [sessions, searchQuery, channelFilter, sessionFilter, workspaceScoped, workspaceRootName]);
 
   const renderSidebarBody = (attachSearchRef: boolean) => (
     <aside className="flex h-full w-72 max-w-[82vw] shrink-0 flex-col border-r border-slate-200 bg-white lg:w-64 dark:border-slate-800/90 dark:bg-slate-900/95">
@@ -299,7 +344,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
             Antigravity
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.44</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.45</div>
         </div>
         {onToggleCollapse && (
           <button
@@ -496,7 +541,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {sessions.length > 0 && (
-        <div className="px-2.5 pb-1">
+        <div className="space-y-1.5 px-2.5 pb-1">
           <div className="relative flex items-center">
             <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
             <input
@@ -504,11 +549,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={workspaceScoped ? '搜索会话或文件夹 (Ctrl+K)' : '搜索会话或目录 (Ctrl+K)'}
+              placeholder={workspaceScoped ? '搜索会话或文件夹...' : '搜索会话或目录...'}
               aria-label="搜索历史会话"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-7 pl-8 text-xs text-slate-700 placeholder-slate-400 transition focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:placeholder-slate-500 dark:focus:border-indigo-500/60"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-12 pl-8 text-xs text-slate-700 placeholder-slate-400 transition focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:placeholder-slate-500 dark:focus:border-indigo-500/60"
             />
-            {searchQuery && (
+            {searchQuery ? (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
@@ -517,8 +562,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <X className="h-3 w-3" />
               </button>
+            ) : (
+              <kbd className="pointer-events-none absolute right-2 hidden rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[9px] text-slate-400 lg:inline-block dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500">
+                Ctrl K
+              </kbd>
             )}
           </div>
+
+          {!isNovice && availableChannels.hasAnyBot && (
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {(
+                [
+                  { id: 'all', label: '全部', show: true },
+                  { id: 'web', label: 'Web', show: true },
+                  { id: 'qq', label: 'QQ', show: availableChannels.hasQQ },
+                  { id: 'wechat', label: '微信', show: availableChannels.hasWeChat },
+                  { id: 'telegram', label: 'TG', show: availableChannels.hasTelegram },
+                ] as const
+              )
+                .filter((chip) => chip.show)
+                .map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setChannelFilter(chip.id)}
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
+                      channelFilter === chip.id
+                        ? 'bg-indigo-600 text-white shadow-2xs dark:bg-indigo-500'
+                        : 'bg-slate-100 text-slate-500 hover:bg-slate-200/80 hover:text-slate-700 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -615,6 +693,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           >
                             {displayTitle}
                           </div>
+                          {!isNovice && sess.permission_mode === 'auto-safe' && (
+                            <span
+                              title="安全自动批准"
+                              className="shrink-0 text-emerald-500 dark:text-emerald-400"
+                            >
+                              <ShieldCheck className="h-3 w-3" />
+                            </span>
+                          )}
                           {sess.running && (
                             <span
                               title="任务正在后台运行"
@@ -641,6 +727,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {sess.message_count > 0 && (
                           <span className="shrink-0 tabular-nums">· {sess.message_count}条</span>
                         )}
+                        <span className="ml-auto shrink-0 tabular-nums opacity-80">
+                          {formatRelativeTime(sess.updated_at || sess.created_at)}
+                        </span>
                       </div>
                     </div>
 

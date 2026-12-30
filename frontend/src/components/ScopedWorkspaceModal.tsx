@@ -11,6 +11,21 @@ export interface ScopedWorkspaceModalProps {
   onClose: () => void;
 }
 
+function formatFolderUpdated(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const d = new Date(ts);
+  const targetStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - targetStart) / 86400000);
+  if (diffDays <= 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  if (diffDays < 30) return `${diffDays}天前`;
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
   open,
   mode,
@@ -286,7 +301,14 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
                       }`}
                     >
                       <Folder className="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-400" />
-                      <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate">{folder.name}</div>
+                        {folder.updated_at && (
+                          <div className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
+                            {formatFolderUpdated(folder.updated_at)}
+                          </div>
+                        )}
+                      </div>
                       {isBusy ? (
                         <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-500" />
                       ) : isCurrent ? (
