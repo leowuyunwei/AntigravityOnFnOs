@@ -66,6 +66,32 @@ export interface ScopedFoldersResponse {
   folders: ScopedFolder[];
 }
 
+export interface WorkspaceFileEntry {
+  name: string;
+  rel_path: string;
+  is_dir: boolean;
+  size: number;
+  mod_time?: string;
+  is_image?: boolean;
+  is_text?: boolean;
+}
+
+export interface WorkspaceFilesResponse {
+  root_name: string;
+  current_rel: string;
+  parent_rel: string;
+  entries: WorkspaceFileEntry[];
+}
+
+export interface WorkspaceFilePreview {
+  name: string;
+  rel_path: string;
+  size: number;
+  content: string;
+  truncated?: boolean;
+  is_binary?: boolean;
+}
+
 export interface AppSettings {
   http_proxy: string;
   https_proxy: string;

@@ -155,6 +155,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/stream", s.requireAuth(s.handleSessionStream))
 	s.mux.HandleFunc("POST /api/sessions/{id}/cancel", s.requireAuth(s.handleSessionCancel))
 	s.mux.HandleFunc("POST /api/sessions/{id}/permission", s.requireAuth(s.handleSessionPermission))
+	s.mux.HandleFunc("GET /api/sessions/{id}/files", s.requireAuth(s.handleListSessionFiles))
+	s.mux.HandleFunc("GET /api/sessions/{id}/files/preview", s.requireAuth(s.handlePreviewSessionFile))
+	s.mux.HandleFunc("GET /api/sessions/{id}/files/download", s.requireAuth(s.handleDownloadSessionFile))
+	s.mux.HandleFunc("POST /api/sessions/{id}/files/mkdir", s.requireAuth(s.handleMkdirSessionFile))
 
 	// WebSocket terminal (validates either single-use ticket or session cookie)
 	s.mux.HandleFunc("GET /api/terminal/ws", s.handleTerminalWS)

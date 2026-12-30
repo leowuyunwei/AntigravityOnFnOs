@@ -62,6 +62,7 @@ import type {
 import { DirPickerModal } from './DirPickerModal';
 import { ModelEffortMenu } from './ModelEffortMenu';
 import { ScopedWorkspaceModal } from './ScopedWorkspaceModal';
+import { WorkspaceFilesDrawer } from './WorkspaceFilesDrawer';
 import { copyToClipboard, extractLocalFilePath, openPathInFnOS } from '../utils/fnosBridge';
 import {
   detectNovicePreset,
@@ -940,6 +941,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [draftMsg, setDraftMsg] = useState<ChatMessage | null>(null);
   const [pickerMode, setPickerMode] = useState<'workspace' | 'extra' | null>(null);
   const [scopedPickerOpen, setScopedPickerOpen] = useState(false);
+  const [filesDrawerOpen, setFilesDrawerOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'plus' | 'model' | 'perm' | 'prompts' | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [confirmClearInMenu, setConfirmClearInMenu] = useState(false);
@@ -2366,10 +2368,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
 
   const hasMobileHeaderActions =
-    !isNovice ||
-    Boolean(session && !session.archived && onPinSession) ||
-    messages.length > 0 ||
-    isAdmin;
+    !isNovice || Boolean(session) || messages.length > 0 || isAdmin;
 
   return (
     <div className="flex h-full flex-col bg-slate-50 dark:bg-slate-950">
@@ -2490,6 +2489,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     } tok`
                   : ''}
               </span>
+            )}
+
+            {session && (
+              <button
+                type="button"
+                onClick={() => setFilesDrawerOpen(true)}
+                className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-amber-300 hover:text-amber-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-amber-500/50 dark:hover:text-amber-300"
+                title="浏览、预览和下载工作区文件"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                <span className="hidden sm:inline">文件</span>
+              </button>
             )}
 
             {session && !session.archived && onPinSession && (
@@ -4226,6 +4237,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         </div>
       )}
+
+      {/* Workspace file browser & preview drawer */}
+      <WorkspaceFilesDrawer
+        open={filesDrawerOpen}
+        sessionId={session?.id || null}
+        isNovice={isNovice}
+        onClose={() => setFilesDrawerOpen(false)}
+        onPreviewImage={(url, name) => setLightboxImg({ url, name })}
+        onInsertFileRef={(relPath) => {
+          const refText = isNovice ? `请帮我查看「${relPath}」` : `\`${relPath}\` `;
+          setInput((prev) => (prev ? `${prev.trimEnd()} ${refText}` : refText));
+          if (window.innerWidth < 768) {
+            setFilesDrawerOpen(false);
+          }
+          requestAnimationFrame(() => textareaRef.current?.focus());
+        }}
+      />
 
       {/* Scoped Folder A picker modal (family-friendly mode) */}
       <ScopedWorkspaceModal

@@ -23,6 +23,9 @@ import type {
   WeChatConfigPatch,
   WeChatQRStatus,
   WeChatStatus,
+  WorkspaceFileEntry,
+  WorkspaceFilePreview,
+  WorkspaceFilesResponse,
 } from '../types';
 
 const GATEWAY_PREFIX = '/app/antigravity-cli';
@@ -42,6 +45,15 @@ export function apiUrl(path: string): string {
 export function wsUrl(path: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}${apiUrl(path)}`;
+}
+
+export function sessionFileDownloadUrl(
+  sessionId: string,
+  relPath: string,
+  inline = false
+): string {
+  const qs = `path=${encodeURIComponent(relPath)}${inline ? '&inline=1' : ''}`;
+  return apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/files/download?${qs}`);
 }
 
 export class HTTPError extends Error {
@@ -243,6 +255,19 @@ export const api = {
   clearSession: (id: string) =>
     request<ChatSession>(`/api/sessions/${encodeURIComponent(id)}/clear`, {
       method: 'POST',
+    }),
+  listSessionFiles: (id: string, relPath = '', hidden = false) =>
+    request<WorkspaceFilesResponse>(
+      `/api/sessions/${encodeURIComponent(id)}/files?path=${encodeURIComponent(relPath)}&hidden=${hidden ? 'true' : 'false'}`
+    ),
+  previewSessionFile: (id: string, relPath: string) =>
+    request<WorkspaceFilePreview>(
+      `/api/sessions/${encodeURIComponent(id)}/files/preview?path=${encodeURIComponent(relPath)}`
+    ),
+  mkdirSessionFile: (id: string, parent: string, name: string) =>
+    request<WorkspaceFileEntry>(`/api/sessions/${encodeURIComponent(id)}/files/mkdir`, {
+      method: 'POST',
+      body: JSON.stringify({ parent, name }),
     }),
   createSession: (payload: {
     title?: string;
