@@ -108,6 +108,7 @@ export interface AppSettings {
   user_workspaces?: Record<string, string>;
   user_modes?: Record<string, UserMode>;
   user_auto_approve?: Record<string, boolean>;
+  auto_approve_extra_blocked?: string[];
   user_mode?: UserMode;
   auto_approve?: boolean;
   workspace_scoped?: boolean;
@@ -116,6 +117,18 @@ export interface AppSettings {
   data_dir: string;
   home_dir: string;
   bin_dir: string;
+}
+
+export interface AutoApproveAuditEntry {
+  id: string;
+  timestamp: string;
+  session_id?: string;
+  title: string;
+  kind?: string;
+  summary?: string;
+  decision: 'approved' | 'blocked';
+  reason?: string;
+  workspace?: string;
 }
 
 export interface RemoteControlStatus {

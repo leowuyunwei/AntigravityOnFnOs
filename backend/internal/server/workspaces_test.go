@@ -402,3 +402,52 @@ func TestUserAutoApproveAndNoviceAutoSafeMode(t *testing.T) {
 		t.Fatalf("expected auto-safe via global default, got %q", sess2.PermissionMode)
 	}
 }
+
+func TestAutoApproveAuditAndExtraBlockedPermissions(t *testing.T) {
+	_, ts, cookie := setupUserTestServer(t, true)
+
+	// Non-admin cannot read or clear auto-approve audit log.
+	resp := doUserReq(t, http.MethodGet, ts.URL+"/api/audit/auto-approve", cookie, "1002", "family", "false", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin GET audit expected 403, got %d", resp.StatusCode)
+	}
+	resp = doUserReq(t, http.MethodDelete, ts.URL+"/api/audit/auto-approve", cookie, "1002", "family", "false", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin DELETE audit expected 403, got %d", resp.StatusCode)
+	}
+
+	// Admin saves auto_approve_extra_blocked (normalized & deduplicated).
+	resp = doUserReq(t, http.MethodPut, ts.URL+"/api/settings", cookie, "1000", "admin", "true", `{"auto_approve_extra_blocked":["FFmpeg","/usr/bin/rsync","ffmpeg"]}`)
+	var adminCfg config.PublicConfig
+	_ = json.NewDecoder(resp.Body).Decode(&adminCfg)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin PUT extra blocked expected 200, got %d", resp.StatusCode)
+	}
+	if len(adminCfg.AutoApproveExtraBlocked) != 2 || adminCfg.AutoApproveExtraBlocked[0] != "ffmpeg" || adminCfg.AutoApproveExtraBlocked[1] != "rsync" {
+		t.Fatalf("unexpected normalized extra blocked: %+v", adminCfg.AutoApproveExtraBlocked)
+	}
+
+	// Non-admin GET /api/settings hides auto_approve_extra_blocked.
+	resp = doUserReq(t, http.MethodGet, ts.URL+"/api/settings", cookie, "1002", "family", "false", "")
+	var famCfg config.PublicConfig
+	_ = json.NewDecoder(resp.Body).Decode(&famCfg)
+	_ = resp.Body.Close()
+	if len(famCfg.AutoApproveExtraBlocked) != 0 {
+		t.Fatalf("expected extra blocked hidden from non-admin, got %+v", famCfg.AutoApproveExtraBlocked)
+	}
+
+	// Admin can read and clear audit log.
+	resp = doUserReq(t, http.MethodGet, ts.URL+"/api/audit/auto-approve", cookie, "1000", "admin", "true", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin GET audit expected 200, got %d", resp.StatusCode)
+	}
+	resp = doUserReq(t, http.MethodDelete, ts.URL+"/api/audit/auto-approve", cookie, "1000", "admin", "true", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin DELETE audit expected 200, got %d", resp.StatusCode)
+	}
+}

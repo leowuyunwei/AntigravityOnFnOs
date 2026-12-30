@@ -32,6 +32,7 @@ import type {
   AgyStatus,
   AgyUsage,
   AppSettings,
+  AutoApproveAuditEntry,
   ModelOption,
   NASUser,
   PermissionMode,
@@ -73,6 +74,7 @@ function buildFormFromSettings(settings: AppSettings) {
     user_workspaces: { ...(settings.user_workspaces || {}) },
     user_modes: { ...(settings.user_modes || {}) },
     user_auto_approve: { ...(settings.user_auto_approve || {}) },
+    auto_approve_extra_blocked: [...(settings.auto_approve_extra_blocked || [])],
   };
 }
 
@@ -122,7 +124,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     user_workspaces: {} as Record<string, string>,
     user_modes: {} as Record<string, UserMode>,
     user_auto_approve: {} as Record<string, boolean>,
+    auto_approve_extra_blocked: [] as string[],
   });
+  const [extraBlockedDraft, setExtraBlockedDraft] = useState('');
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditEntries, setAuditEntries] = useState<AutoApproveAuditEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditFilter, setAuditFilter] = useState<'all' | 'approved' | 'blocked'>('all');
+  const [auditClearing, setAuditClearing] = useState(false);
 
   const [nasUsers, setNasUsers] = useState<NASUser[]>([]);
   const [usersLoading, setUsersLoading] = useState(false);
@@ -222,7 +231,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     if (!settings || formInitializedRef.current) return;
     formInitializedRef.current = true;
-    setForm(buildFormFromSettings(settings));
+    const init = buildFormFromSettings(settings);
+    setForm(init);
+    setExtraBlockedDraft(init.auto_approve_extra_blocked.join(', '));
   }, [settings]);
 
   const showSaveNotice = (ok: boolean, text: string) => {
@@ -243,6 +254,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const updated = await api.updateSettings(form);
       onSettingsSaved(updated);
       setForm(buildFormFromSettings(updated));
+      setExtraBlockedDraft((updated.auto_approve_extra_blocked || []).join(', '));
       const st = await api.agyStatus(true);
       onAgyStatusUpdated(st);
       await fetchRcStatus();
@@ -256,8 +268,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleDiscard = () => {
     if (!settings) return;
-    setForm(buildFormFromSettings(settings));
+    const next = buildFormFromSettings(settings);
+    setForm(next);
+    setExtraBlockedDraft(next.auto_approve_extra_blocked.join(', '));
     setSaveMsg(null);
+  };
+
+  const fetchAuditEntries = async () => {
+    setAuditLoading(true);
+    try {
+      const res = await api.listAutoApproveAudit(100);
+      setAuditEntries(Array.isArray(res.entries) ? res.entries : []);
+    } catch {
+      // ignore
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const handleClearAudit = async () => {
+    setAuditClearing(true);
+    try {
+      await api.clearAutoApproveAudit();
+      setAuditEntries([]);
+    } catch {
+      // ignore
+    } finally {
+      setAuditClearing(false);
+    }
   };
 
   const handleToggleRemoteControl = async (enabled: boolean) => {
@@ -625,6 +663,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       }
     }
+    if (!chat) {
+      const prevBlocked = (settings.auto_approve_extra_blocked || []).join(',');
+      const curBlocked = (form.auto_approve_extra_blocked || []).join(',');
+      if (prevBlocked !== curBlocked) chat = true;
+    }
     return { cli, proxy, chat };
   }, [form, settings]);
 
@@ -643,7 +686,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleCopyDiagnostics = async () => {
     const lines = [
       '=== Antigravity for fnOS 诊断信息 ===',
-      'App Version: 0.1.48',
+      'App Version: 0.1.49',
       `CLI Installed: ${agyStatus?.installed ? 'yes' : 'no'}`,
       `CLI Version: ${agyStatus?.version || 'unknown'}`,
       `CLI Latest: ${agyStatus?.latest_version || 'unknown'}`,
@@ -2032,6 +2075,163 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <p className="mt-2 text-[11px] text-slate-400">
                 修改后别忘了点击「保存本页设置」或「保存全部设置」使其生效。
               </p>
+            </section>
+          )}
+
+          {activeTab === 'chat' && (
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900/70">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-emerald-500 dark:text-emerald-400" />
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    安全自动批准额外拦截与审计日志
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !auditOpen;
+                    setAuditOpen(next);
+                    if (next) void fetchAuditEntries();
+                  }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  {auditOpen ? '收起审计日志' : '查看审计日志'}
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs text-slate-700 dark:text-slate-300">
+                  自定义额外拦截命令（逗号或空格分隔）
+                </label>
+                <input
+                  type="text"
+                  value={extraBlockedDraft}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setExtraBlockedDraft(raw);
+                    const list = raw
+                      .split(/[,，\s]+/)
+                      .map((s) => s.trim().toLowerCase())
+                      .filter(Boolean);
+                    setForm((prev) => ({
+                      ...prev,
+                      auto_approve_extra_blocked: Array.from(new Set(list)),
+                    }));
+                  }}
+                  placeholder="例如：ffmpeg, rsync, git"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder-slate-500"
+                />
+                <p className="text-[11px] text-slate-400">
+                  在默认系统安全规则之上追加需要强制人工确认的命令名，留空则仅使用内置规则。
+                </p>
+              </div>
+
+              {auditOpen && (
+                <div className="mt-4 space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-950">
+                      {(
+                        [
+                          { id: 'all', label: '全部' },
+                          { id: 'approved', label: '已放行' },
+                          { id: 'blocked', label: '已拦截' },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setAuditFilter(tab.id)}
+                          className={`rounded-md px-2.5 py-1 font-medium transition ${
+                            auditFilter === tab.id
+                              ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                              : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={auditLoading}
+                        onClick={() => void fetchAuditEntries()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${auditLoading ? 'animate-spin' : ''}`} />
+                        <span>刷新</span>
+                      </button>
+                      {auditEntries.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={auditClearing}
+                          onClick={() => void handleClearAudit()}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+                        >
+                          清空日志
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {auditLoading && auditEntries.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400">正在读取审计日志...</div>
+                  ) : (() => {
+                    const filtered = auditEntries.filter((e) =>
+                      auditFilter === 'all' ? true : e.decision === auditFilter
+                    );
+                    if (filtered.length === 0) {
+                      return (
+                        <div className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-400 dark:border-slate-800">
+                          暂无符合条件的自动批准记录
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="max-h-80 space-y-2 overflow-y-auto pr-0.5">
+                        {filtered.map((entry) => (
+                          <div
+                            key={entry.id}
+                            className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span
+                                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                    entry.decision === 'approved'
+                                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {entry.decision === 'approved' ? '已放行' : '已拦截'}
+                                </span>
+                                <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                                  {entry.title}
+                                </span>
+                              </div>
+                              <span className="shrink-0 font-mono text-[10px] text-slate-400 tabular-nums">
+                                {new Date(entry.timestamp).toLocaleString()}
+                              </span>
+                            </div>
+                            {entry.reason && (
+                              <div className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                                拦截原因：{entry.reason}
+                              </div>
+                            )}
+                            {entry.summary && (
+                              <pre className="mt-1.5 max-h-20 overflow-auto rounded-lg bg-white px-2 py-1 font-mono text-[10px] text-slate-600 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-800">
+                                {entry.summary}
+                              </pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
             </section>
           )}
 

@@ -21,7 +21,7 @@ import (
 const (
 	acpClientName    = "AntigravityOnFnOs"
 	acpClientTitle   = "Antigravity for fnOS"
-	acpClientVersion = "0.1.48"
+	acpClientVersion = "0.1.49"
 )
 
 type pendingPermission struct {
@@ -566,17 +566,30 @@ func (w *acpWorker) handlePermissionRequest(id json.RawMessage, params json.RawM
 	// Auto-approve safe operations when running in auto-safe mode (always prefer allow_once).
 	if turn.permissionMode == "auto-safe" {
 		decision := evaluateSafeAutoApprove(safeApproveInput{
-			Title:      title,
-			Kind:       req.ToolCall.Kind,
-			RawInput:   req.ToolCall.RawInput,
-			Locations:  locationPaths,
-			Workspace:  w.cwd,
-			ScopedRoot: turn.scopedRoot,
-			ExtraDirs:  turn.extraDirs,
-			DataDir:    w.mgr.cfgStore.Paths().DataDir,
+			Title:        title,
+			Kind:         req.ToolCall.Kind,
+			RawInput:     req.ToolCall.RawInput,
+			Locations:    locationPaths,
+			Workspace:    w.cwd,
+			ScopedRoot:   turn.scopedRoot,
+			ExtraDirs:    turn.extraDirs,
+			ExtraBlocked: w.mgr.cfgStore.Get().AutoApproveExtraBlocked,
+			DataDir:      w.mgr.cfgStore.Paths().DataDir,
 		})
+		summaryPreview := inputStr
+		if rs := []rune(summaryPreview); len(rs) > 200 {
+			summaryPreview = string(rs[:200]) + "…"
+		}
 		if decision.Allowed {
 			if optID := pickAllowOnceOption(opts); optID != "" {
+				w.mgr.recordAutoApproveAudit(AutoApproveAuditEntry{
+					SessionID: turn.sessionID,
+					Title:     title,
+					Kind:      req.ToolCall.Kind,
+					Summary:   summaryPreview,
+					Decision:  "approved",
+					Workspace: w.cwd,
+				})
 				_ = w.replyResult(id, map[string]any{
 					"outcome": map[string]any{
 						"outcome":  "selected",
@@ -587,6 +600,15 @@ func (w *acpWorker) handlePermissionRequest(id json.RawMessage, params json.RawM
 			}
 		}
 		blockReason = decision.Reason
+		w.mgr.recordAutoApproveAudit(AutoApproveAuditEntry{
+			SessionID: turn.sessionID,
+			Title:     title,
+			Kind:      req.ToolCall.Kind,
+			Summary:   summaryPreview,
+			Decision:  "blocked",
+			Reason:    blockReason,
+			Workspace: w.cwd,
+		})
 	}
 
 	permReqID, pending := w.mgr.registerPendingPermission(turn.sessionID, strings.TrimSpace(string(id)))

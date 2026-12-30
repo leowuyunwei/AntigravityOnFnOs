@@ -42,6 +42,8 @@ import {
   GitBranch,
   MoreHorizontal,
   Eraser,
+  Bell,
+  BellOff,
 } from 'lucide-react';
 import { api, apiUrl, HTTPError, streamSessionChat, subscribeSessionStream } from '../api/client';
 import type {
@@ -553,6 +555,9 @@ interface ChatViewProps {
   onPinSession?: (id: string, pinned: boolean) => Promise<void>;
   onForkSession?: (id: string, upToMessageId?: string) => Promise<void>;
   onClearSession?: (id: string) => Promise<void>;
+  notifyEnabled?: boolean;
+  onToggleNotify?: () => void;
+  onPendingPermCountChange?: (count: number) => void;
   onOpenInTerminal: (workspace: string, conversationId?: string) => void;
   onGoToSettings: () => void;
   onGoToTerminal: () => void;
@@ -930,6 +935,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onPinSession,
   onForkSession,
   onClearSession,
+  notifyEnabled = false,
+  onToggleNotify,
+  onPendingPermCountChange,
   onOpenInTerminal,
   onGoToSettings,
   onGoToTerminal,
@@ -993,6 +1001,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Interactive ACP permission approval state
   const [pendingPerms, setPendingPerms] = useState<PermissionRequest[]>([]);
   const [submittingPermId, setSubmittingPermId] = useState<string | null>(null);
+
+  useEffect(() => {
+    onPendingPermCountChange?.(pendingPerms.length);
+  }, [pendingPerms.length, onPendingPermCountChange]);
+
+  useEffect(() => {
+    return () => {
+      onPendingPermCountChange?.(0);
+    };
+  }, [onPendingPermCountChange]);
 
   // Scroll & lightbox UI state
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -2489,6 +2507,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     } tok`
                   : ''}
               </span>
+            )}
+
+            {onToggleNotify && (
+              <button
+                type="button"
+                onClick={onToggleNotify}
+                className={`flex shrink-0 items-center justify-center rounded-full border p-1.5 transition ${
+                  notifyEnabled
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-600 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300'
+                }`}
+                title={
+                  notifyEnabled
+                    ? '已开启后台任务完成与审批通知（点击关闭）'
+                    : '开启浏览器通知（离开页面后任务完成或需确认时提醒）'
+                }
+                aria-label={notifyEnabled ? '关闭浏览器通知' : '开启浏览器通知'}
+              >
+                {notifyEnabled ? (
+                  <Bell className="h-3.5 w-3.5" />
+                ) : (
+                  <BellOff className="h-3.5 w-3.5" />
+                )}
+              </button>
             )}
 
             {session && (

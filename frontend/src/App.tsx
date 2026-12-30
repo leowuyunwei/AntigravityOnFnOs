@@ -71,6 +71,17 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [searchTriggerNonce, setSearchTriggerNonce] = useState(0);
+  const [waitingPermCount, setWaitingPermCount] = useState(0);
+  const [bgDoneAlert, setBgDoneAlert] = useState(false);
+  const [notifyEnabled, setNotifyEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('agy_browser_notify') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const prevRunningCountRef = useRef(0);
+  const prevWaitingPermRef = useRef(0);
   const [toast, setToast] = useState<{
     message: string;
     actionLabel?: string;
@@ -644,6 +655,99 @@ export default function App() {
 
   const runningCount = sessions.filter((s) => s.running).length;
 
+  const handleToggleNotify = useCallback(async () => {
+    if (notifyEnabled) {
+      setNotifyEnabled(false);
+      try {
+        window.localStorage.setItem('agy_browser_notify', '0');
+      } catch {
+        // ignore
+      }
+      showToast('已关闭浏览器后台通知');
+      return;
+    }
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      showToast('当前浏览器不支持桌面通知');
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      try {
+        perm = await Notification.requestPermission();
+      } catch {
+        perm = 'denied';
+      }
+    }
+    if (perm === 'granted') {
+      setNotifyEnabled(true);
+      try {
+        window.localStorage.setItem('agy_browser_notify', '1');
+      } catch {
+        // ignore
+      }
+      showToast('已开启后台任务完成与审批通知');
+    } else {
+      showToast('通知权限未开启，请在浏览器地址栏中允许通知');
+    }
+  }, [notifyEnabled, showToast]);
+
+  useEffect(() => {
+    const clearAlert = () => {
+      if (!document.hidden) setBgDoneAlert(false);
+    };
+    document.addEventListener('visibilitychange', clearAlert);
+    window.addEventListener('focus', clearAlert);
+    return () => {
+      document.removeEventListener('visibilitychange', clearAlert);
+      window.removeEventListener('focus', clearAlert);
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevRun = prevRunningCountRef.current;
+    prevRunningCountRef.current = runningCount;
+    if (prevRun > 0 && runningCount === 0 && document.hidden) {
+      setBgDoneAlert(true);
+      if (notifyEnabled && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification('Antigravity 任务已完成', {
+            body: '后台对话任务已执行完毕，点击查看结果',
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [runningCount, notifyEnabled]);
+
+  useEffect(() => {
+    const prevPerm = prevWaitingPermRef.current;
+    prevWaitingPermRef.current = waitingPermCount;
+    if (prevPerm === 0 && waitingPermCount > 0 && document.hidden) {
+      if (notifyEnabled && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification('Antigravity 需要你的确认', {
+            body: '有操作被安全策略拦截，等待你确认后继续执行',
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [waitingPermCount, notifyEnabled]);
+
+  useEffect(() => {
+    if (waitingPermCount > 0) {
+      document.title = '⚠️ 等待确认 · Antigravity';
+    } else if (runningCount > 0) {
+      document.title = `⏳ 处理中 (${runningCount}) · Antigravity`;
+    } else if (bgDoneAlert) {
+      document.title = '✅ 任务完成 · Antigravity';
+    } else {
+      document.title = 'Antigravity for fnOS';
+    }
+  }, [waitingPermCount, runningCount, bgDoneAlert]);
+
   const mobileTitle =
     activeTab === 'chat'
       ? activeSession?.title || 'Antigravity 对话'
@@ -782,6 +886,9 @@ export default function App() {
             onPinSession={handlePinSession}
             onForkSession={handleForkSession}
             onClearSession={handleClearSession}
+            notifyEnabled={notifyEnabled}
+            onToggleNotify={() => void handleToggleNotify()}
+            onPendingPermCountChange={setWaitingPermCount}
             onOpenInTerminal={handleOpenInTerminal}
             onGoToSettings={() => isAdmin && setActiveTab('settings')}
             onGoToTerminal={handleOpenLoginTerminal}

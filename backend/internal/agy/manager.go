@@ -90,6 +90,7 @@ type Manager struct {
 	cfgStore     *config.Store
 	acpPool      *acpPool
 	rc           *remoteControlSupervisor
+	audit        *auditLog
 	permsMu      sync.Mutex
 	pendingPerms map[string]*pendingPermission
 	permSeq      atomic.Int64
@@ -138,6 +139,7 @@ func NewManager(cfgStore *config.Store) *Manager {
 	m := &Manager{
 		cfgStore:     cfgStore,
 		acpPool:      newACPPool(),
+		audit:        newAuditLog(filepath.Join(cfgStore.Paths().DataDir, "auto_approve_audit.json")),
 		pendingPerms: make(map[string]*pendingPermission),
 	}
 	m.rc = newRemoteControlSupervisor(m)

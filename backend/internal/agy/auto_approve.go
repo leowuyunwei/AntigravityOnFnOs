@@ -17,8 +17,9 @@ type safeApproveInput struct {
 	Locations  []string
 	Workspace  string
 	ScopedRoot string
-	ExtraDirs  []string
-	DataDir    string
+	ExtraDirs    []string
+	ExtraBlocked []string
+	DataDir      string
 }
 
 type safeApproveDecision struct {
@@ -329,6 +330,16 @@ func evaluateShellCommand(cmdStr string, in safeApproveInput, depth int) safeApp
 			return safeApproveDecision{
 				Allowed: false,
 				Reason:  fmt.Sprintf("命令 %s 可能影响系统运行，需人工确认", base),
+			}
+		}
+
+		for _, blocked := range in.ExtraBlocked {
+			b := strings.ToLower(strings.TrimSpace(filepath.Base(blocked)))
+			if b != "" && base == b {
+				return safeApproveDecision{
+					Allowed: false,
+					Reason:  fmt.Sprintf("命令 %s 已被管理员加入自动批准拦截名单，需人工确认", base),
+				}
 			}
 		}
 

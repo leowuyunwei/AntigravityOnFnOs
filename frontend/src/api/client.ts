@@ -4,6 +4,7 @@ import type {
   AppSettings,
   Attachment,
   AuthStatus,
+  AutoApproveAuditEntry,
   BrowseResponse,
   ChatSSEEvent,
   ChatSession,
@@ -124,6 +125,10 @@ export const api = {
       body: JSON.stringify({ http_proxy, https_proxy }),
     }),
   listUsers: () => request<{ users: NASUser[] }>('/api/users'),
+  listAutoApproveAudit: (limit = 100) =>
+    request<{ entries: AutoApproveAuditEntry[] }>(`/api/audit/auto-approve?limit=${limit}`),
+  clearAutoApproveAudit: () =>
+    request<{ ok: boolean }>('/api/audit/auto-approve', { method: 'DELETE' }),
 
   agyStatus: (refresh = false) =>
     request<AgyStatus>(refresh ? '/api/agy/status?refresh=1' : '/api/agy/status'),

@@ -27,6 +27,7 @@ type Config struct {
 	UserWorkspaces        map[string]string `json:"user_workspaces,omitempty"`
 	UserModes             map[string]string `json:"user_modes,omitempty"` // key -> "novice" | "expert"
 	UserAutoApprove       map[string]bool   `json:"user_auto_approve,omitempty"`
+	AutoApproveExtraBlocked []string        `json:"auto_approve_extra_blocked,omitempty"`
 }
 
 // PublicConfig is the sanitized configuration returned to the frontend.
@@ -46,6 +47,7 @@ type PublicConfig struct {
 	UserWorkspaces        map[string]string `json:"user_workspaces,omitempty"`
 	UserModes             map[string]string `json:"user_modes,omitempty"`
 	UserAutoApprove       map[string]bool   `json:"user_auto_approve,omitempty"`
+	AutoApproveExtraBlocked []string        `json:"auto_approve_extra_blocked,omitempty"`
 	UserMode              string            `json:"user_mode,omitempty"`
 	AutoApprove           bool              `json:"auto_approve,omitempty"`
 	WorkspaceScoped       bool              `json:"workspace_scoped,omitempty"`
@@ -75,6 +77,15 @@ func cloneBoolMap(src map[string]bool) map[string]bool {
 	for k, v := range src {
 		dst[k] = v
 	}
+	return dst
+}
+
+func cloneStringSlice(src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]string, len(src))
+	copy(dst, src)
 	return dst
 }
 
@@ -257,6 +268,7 @@ func (s *Store) Get() Config {
 	cfg.UserWorkspaces = cloneStringMap(s.cfg.UserWorkspaces)
 	cfg.UserModes = cloneStringMap(s.cfg.UserModes)
 	cfg.UserAutoApprove = cloneBoolMap(s.cfg.UserAutoApprove)
+	cfg.AutoApproveExtraBlocked = cloneStringSlice(s.cfg.AutoApproveExtraBlocked)
 	return cfg
 }
 
@@ -279,6 +291,7 @@ func (s *Store) Public() PublicConfig {
 		UserWorkspaces:        cloneStringMap(s.cfg.UserWorkspaces),
 		UserModes:             cloneStringMap(s.cfg.UserModes),
 		UserAutoApprove:       cloneBoolMap(s.cfg.UserAutoApprove),
+		AutoApproveExtraBlocked: cloneStringSlice(s.cfg.AutoApproveExtraBlocked),
 		PasswordSet:           s.cfg.PasswordHash != "",
 		DataDir:               s.paths.DataDir,
 		HomeDir:               s.paths.HomeDir,
@@ -294,6 +307,7 @@ func (s *Store) Update(fn func(*Config)) error {
 	next.UserWorkspaces = cloneStringMap(s.cfg.UserWorkspaces)
 	next.UserModes = cloneStringMap(s.cfg.UserModes)
 	next.UserAutoApprove = cloneBoolMap(s.cfg.UserAutoApprove)
+	next.AutoApproveExtraBlocked = cloneStringSlice(s.cfg.AutoApproveExtraBlocked)
 	fn(&next)
 	if err := s.saveConfigLocked(next); err != nil {
 		return err

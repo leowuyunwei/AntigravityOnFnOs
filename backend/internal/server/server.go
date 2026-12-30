@@ -122,6 +122,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/settings", s.requireAdmin(s.handleUpdateSettings))
 	s.mux.HandleFunc("POST /api/settings/test-proxy", s.requireAdmin(s.handleTestProxy))
 	s.mux.HandleFunc("GET /api/users", s.requireAdmin(s.handleListUsers))
+	s.mux.HandleFunc("GET /api/audit/auto-approve", s.requireAdmin(s.handleListAutoApproveAudit))
+	s.mux.HandleFunc("DELETE /api/audit/auto-approve", s.requireAdmin(s.handleClearAutoApproveAudit))
 
 	s.mux.HandleFunc("GET /api/agy/status", s.requireAuth(s.handleAgyStatus))
 	s.mux.HandleFunc("GET /api/agy/models", s.requireAuth(s.handleAgyModels))
@@ -375,6 +377,7 @@ func (s *Server) publicSettingsForRequest(r *http.Request) config.PublicConfig {
 		pub.UserWorkspaces = nil
 		pub.UserModes = nil
 		pub.UserAutoApprove = nil
+		pub.AutoApproveExtraBlocked = nil
 		if rootA != "" {
 			pub.DefaultWorkspace = ""
 		}
@@ -401,8 +404,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		AuthDisabled          *bool              `json:"auth_disabled"`
 		RemoteControlEnabled  *bool              `json:"remote_control_enabled"`
 		UserWorkspaces        *map[string]string `json:"user_workspaces"`
-		UserModes             *map[string]string `json:"user_modes"`
-		UserAutoApprove       *map[string]bool   `json:"user_auto_approve"`
+		UserModes               *map[string]string `json:"user_modes"`
+		UserAutoApprove         *map[string]bool   `json:"user_auto_approve"`
+		AutoApproveExtraBlocked *[]string          `json:"auto_approve_extra_blocked"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -465,6 +469,22 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(cleaned) > 0 {
 			cleanedUserAutoApprove = cleaned
+		}
+	}
+
+	var cleanedExtraBlocked []string
+	if body.AutoApproveExtraBlocked != nil {
+		seen := make(map[string]bool, len(*body.AutoApproveExtraBlocked))
+		for _, raw := range *body.AutoApproveExtraBlocked {
+			item := strings.ToLower(strings.TrimSpace(filepath.Base(strings.TrimSpace(raw))))
+			if item == "" || item == "." || item == "/" || seen[item] {
+				continue
+			}
+			seen[item] = true
+			cleanedExtraBlocked = append(cleanedExtraBlocked, item)
+			if len(cleanedExtraBlocked) >= 100 {
+				break
+			}
 		}
 	}
 
@@ -535,6 +555,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if body.UserAutoApprove != nil {
 			c.UserAutoApprove = cleanedUserAutoApprove
 		}
+		if body.AutoApproveExtraBlocked != nil {
+			c.AutoApproveExtraBlocked = cleanedExtraBlocked
+		}
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -574,6 +597,25 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRemoteControlStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.agyMgr.RemoteControlStatus())
+}
+
+func (s *Server) handleListAutoApproveAudit(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	entries := s.agyMgr.ListAutoApproveAudit(limit)
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handleClearAutoApproveAudit(w http.ResponseWriter, _ *http.Request) {
+	if err := s.agyMgr.ClearAutoApproveAudit(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleRemoteControlRestart(w http.ResponseWriter, _ *http.Request) {
