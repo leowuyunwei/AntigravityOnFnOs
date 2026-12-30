@@ -2,8 +2,10 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -156,5 +158,120 @@ func TestSessionForkClearAndContextPrefix(t *testing.T) {
 	}
 	if cleared.Title != forked.Title {
 		t.Fatalf("expected title preserved after clear, got %q vs %q", cleared.Title, forked.Title)
+	}
+}
+
+func TestSessionForkClonesUploadsAndEnforcesPolicy(t *testing.T) {
+	srv, ts, cookie := setupUserTestServer(t, true)
+	rootA := filepath.Join(t.TempDir(), "family-root")
+	_ = os.MkdirAll(rootA, 0o755)
+
+	// Create session as user 1002 before novice/scoped restrictions are applied.
+	orig := createSessionAsUser(t, ts.URL, cookie, "1002", "family", "false", "旧附件会话")
+	_, _ = srv.sessStore.Update(orig.ID, func(s *session.Session) {
+		s.PermissionMode = "accept-edits"
+		s.Workspace = "/tmp/outside"
+		s.ExtraDirs = []string{"/tmp/outside2"}
+	})
+
+	// Seed an uploaded file in orig's bucket and attach it to a message.
+	origUploadDir := filepath.Join(srv.uploadsBaseDir(), orig.ID)
+	if err := os.MkdirAll(origUploadDir, 0o750); err != nil {
+		t.Fatalf("mkdir orig upload dir: %v", err)
+	}
+	origFile := filepath.Join(origUploadDir, "a1_photo.txt")
+	if err := os.WriteFile(origFile, []byte("FORK_SAFE_ATTACHMENT"), 0o640); err != nil {
+		t.Fatalf("write orig upload: %v", err)
+	}
+	_, _ = srv.sessStore.AppendMessage(orig.ID, session.Message{
+		ID:      "m1",
+		Role:    "user",
+		Content: "请看附件",
+		Attachments: []session.Attachment{
+			{
+				ID:       "a1",
+				Name:     "photo.txt",
+				Path:     origFile,
+				URL:      "/api/uploads/" + orig.ID + "/a1_photo.txt",
+				MimeType: "text/plain",
+				Size:     int64(len("FORK_SAFE_ATTACHMENT")),
+			},
+		},
+	})
+
+	// Now apply novice mode + scoped rootA to user 1002.
+	putBody, _ := json.Marshal(map[string]any{
+		"user_modes":      map[string]string{"1002": "novice"},
+		"user_workspaces": map[string]string{"1002": rootA},
+	})
+	resp := doUserReq(t, http.MethodPut, ts.URL+"/api/settings", cookie, "1000", "admin", "true", string(putBody))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin PUT /api/settings expected 200, got %d", resp.StatusCode)
+	}
+
+	// Fork orig as user 1002.
+	resp = doUserReq(t, http.MethodPost, ts.URL+"/api/sessions/"+orig.ID+"/fork", cookie, "1002", "family", "false", `{}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("fork expected 201, got %d", resp.StatusCode)
+	}
+	var forked session.Session
+	if err := json.NewDecoder(resp.Body).Decode(&forked); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode forked: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if len(forked.Messages) != 1 || len(forked.Messages[0].Attachments) != 1 {
+		t.Fatalf("expected 1 cloned attachment in forked session, got %+v", forked.Messages)
+	}
+	wantURL := "/api/uploads/" + forked.ID + "/a1_photo.txt"
+	if forked.Messages[0].Attachments[0].URL != wantURL {
+		t.Fatalf("expected cloned attachment URL %q, got %q", wantURL, forked.Messages[0].Attachments[0].URL)
+	}
+
+	// Verify stored session enforces novice permission mode and scoped workspace clamping.
+	storedFork, err := srv.sessStore.Get(forked.ID)
+	if err != nil {
+		t.Fatalf("get stored forked session: %v", err)
+	}
+	if storedFork.PermissionMode != "default" {
+		t.Fatalf("expected novice permission_mode 'default' on fork, got %q", storedFork.PermissionMode)
+	}
+	if storedFork.Workspace != rootA {
+		t.Fatalf("expected scoped workspace clamped to %q, got %q", rootA, storedFork.Workspace)
+	}
+	if len(storedFork.ExtraDirs) != 0 {
+		t.Fatalf("expected out-of-scope extra_dirs stripped on fork, got %+v", storedFork.ExtraDirs)
+	}
+
+	// Delete source session; its upload should be removed while forked upload remains intact.
+	resp = doUserReq(t, http.MethodDelete, ts.URL+"/api/sessions/"+orig.ID, cookie, "1002", "family", "false", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete orig expected 200, got %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(origFile); !os.IsNotExist(err) {
+		t.Fatalf("expected orig upload file removed after delete")
+	}
+
+	resp = doUserReq(t, http.MethodGet, ts.URL+wantURL, cookie, "1002", "family", "false", "")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected forked upload GET 200 after orig delete, got %d", resp.StatusCode)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if string(bodyBytes) != "FORK_SAFE_ATTACHMENT" {
+		t.Fatalf("unexpected forked upload content: %q", string(bodyBytes))
+	}
+
+	// Verify sanitizeChatAttachments accepts the cloned attachment on the forked session.
+	_, _, err = srv.sanitizeChatAttachments(
+		forked.ID,
+		RequestUser{ID: "1002", Username: "family", FromGateway: true},
+		storedFork.Messages[0].Attachments,
+	)
+	if err != nil {
+		t.Fatalf("sanitizeChatAttachments on forked session failed: %v", err)
 	}
 }

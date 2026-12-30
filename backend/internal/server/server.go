@@ -1094,6 +1094,55 @@ func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	attachmentsChanged := s.cloneSessionUploadsForFork(sess.ID, forked.ID, forked.Messages)
+	needUpdate := attachmentsChanged
+
+	if s.isNoviceUser(user) {
+		targetPerm := s.effectiveNovicePermissionMode(user)
+		if forked.PermissionMode != targetPerm {
+			forked.PermissionMode = targetPerm
+			needUpdate = true
+		}
+	}
+
+	rootA := s.userWorkspaceRoot(user)
+	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
+	if strictScoped {
+		if strings.TrimSpace(forked.Workspace) == "" || !fsapi.IsWithinRoot(rootA, forked.Workspace) {
+			forked.Workspace = rootA
+			needUpdate = true
+		}
+		if len(forked.ExtraDirs) > 0 {
+			filtered := make([]string, 0, len(forked.ExtraDirs))
+			for _, d := range forked.ExtraDirs {
+				trimmed := strings.TrimSpace(d)
+				if trimmed != "" && fsapi.IsWithinRoot(rootA, trimmed) {
+					filtered = append(filtered, d)
+				}
+			}
+			if len(filtered) != len(forked.ExtraDirs) {
+				forked.ExtraDirs = filtered
+				needUpdate = true
+			}
+		}
+	}
+
+	if needUpdate {
+		msgsCopy := forked.Messages
+		permCopy := forked.PermissionMode
+		wsCopy := forked.Workspace
+		extraCopy := forked.ExtraDirs
+		if updated, uErr := s.sessStore.Update(forked.ID, func(cur *session.Session) {
+			cur.Messages = msgsCopy
+			cur.PermissionMode = permCopy
+			cur.Workspace = wsCopy
+			cur.ExtraDirs = extraCopy
+		}); uErr == nil {
+			forked = updated
+		}
+	}
+
 	writeJSON(w, http.StatusCreated, s.decorateSessionForUser(user, forked))
 }
 

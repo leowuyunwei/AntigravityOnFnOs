@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/fsapi"
@@ -130,5 +131,21 @@ func TestWorkspaceFilesAPIAndSecurity(t *testing.T) {
 	}
 	if st, err := os.Stat(filepath.Join(rootA, "docs", "2026")); err != nil || !st.IsDir() {
 		t.Fatalf("expected docs/2026 created")
+	}
+
+	// Non-regular file (FIFO) must be rejected immediately without blocking.
+	fifoPath := filepath.Join(rootA, "pipe.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o644); err != nil {
+		t.Fatalf("mkfifo failed: %v", err)
+	}
+	for _, ep := range []string{
+		"/api/sessions/" + sess.ID + "/files/preview?path=pipe.fifo",
+		"/api/sessions/" + sess.ID + "/files/download?path=pipe.fifo",
+	} {
+		r := doUserReq(t, http.MethodGet, ts.URL+ep, cookie, "1002", "family", "false", "")
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s on FIFO expected 400, got %d", ep, r.StatusCode)
+		}
 	}
 }

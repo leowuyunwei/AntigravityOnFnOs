@@ -558,6 +558,7 @@ interface ChatViewProps {
   notifyEnabled?: boolean;
   onToggleNotify?: () => void;
   onPendingPermCountChange?: (count: number) => void;
+  onStreamingChange?: (streaming: boolean) => void;
   onOpenInTerminal: (workspace: string, conversationId?: string) => void;
   onGoToSettings: () => void;
   onGoToTerminal: () => void;
@@ -938,6 +939,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   notifyEnabled = false,
   onToggleNotify,
   onPendingPermCountChange,
+  onStreamingChange,
   onOpenInTerminal,
   onGoToSettings,
   onGoToTerminal,
@@ -1011,6 +1013,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
       onPendingPermCountChange?.(0);
     };
   }, [onPendingPermCountChange]);
+
+  useEffect(() => {
+    onStreamingChange?.(streaming);
+  }, [streaming, onStreamingChange]);
+
+  useEffect(() => {
+    return () => {
+      onStreamingChange?.(false);
+    };
+  }, [onStreamingChange]);
 
   // Scroll & lightbox UI state
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -2697,7 +2709,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   setActiveMatchIdx(0);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+                  if (e.key === 'Enter' && !isComposing) {
                     e.preventDefault();
                     handleStepMatch(e.shiftKey ? -1 : 1);
                   } else if (e.key === 'Escape') {

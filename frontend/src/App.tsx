@@ -72,6 +72,7 @@ export default function App() {
   } | null>(null);
   const [searchTriggerNonce, setSearchTriggerNonce] = useState(0);
   const [waitingPermCount, setWaitingPermCount] = useState(0);
+  const [activeChatStreaming, setActiveChatStreaming] = useState(false);
   const [bgDoneAlert, setBgDoneAlert] = useState(false);
   const [notifyEnabled, setNotifyEnabled] = useState<boolean>(() => {
     try {
@@ -622,38 +623,21 @@ export default function App() {
       setAuth({ initialized: true, authenticated: false });
       setActiveSession(null);
       setSessions([]);
+      setActiveChatStreaming(false);
+      setWaitingPermCount(0);
+      setBgDoneAlert(false);
       setMobileMenuOpen(false);
     }
   };
 
-  if (!auth) {
-    return (
-      <div className="flex h-full items-center justify-center bg-slate-50 text-xs text-slate-500 dark:bg-slate-950 dark:text-slate-400">
-        正在加载 Antigravity for fnOS...
-      </div>
-    );
-  }
-
-  if (!auth.authenticated) {
-    return (
-      <AuthGate
-        initialized={auth.initialized}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onAuthenticated={() => {
-          setAuth((prev) => ({
-            initialized: true,
-            authenticated: true,
-            auth_disabled: prev?.auth_disabled,
-            user: prev?.user,
-          }));
-          void loadAuth();
-        }}
-      />
-    );
-  }
-
   const runningCount = sessions.filter((s) => s.running).length;
+  const effectiveRunningCount = Math.max(runningCount, activeChatStreaming ? 1 : 0);
+
+  useEffect(() => {
+    if (auth?.authenticated && activeChatStreaming) {
+      void refreshSessionsList();
+    }
+  }, [auth?.authenticated, activeChatStreaming, refreshSessionsList]);
 
   const handleToggleNotify = useCallback(async () => {
     if (notifyEnabled) {
@@ -705,8 +689,8 @@ export default function App() {
 
   useEffect(() => {
     const prevRun = prevRunningCountRef.current;
-    prevRunningCountRef.current = runningCount;
-    if (prevRun > 0 && runningCount === 0 && document.hidden) {
+    prevRunningCountRef.current = effectiveRunningCount;
+    if (prevRun > 0 && effectiveRunningCount === 0 && document.hidden && Boolean(auth?.authenticated)) {
       setBgDoneAlert(true);
       if (notifyEnabled && 'Notification' in window && Notification.permission === 'granted') {
         try {
@@ -718,12 +702,12 @@ export default function App() {
         }
       }
     }
-  }, [runningCount, notifyEnabled]);
+  }, [effectiveRunningCount, notifyEnabled, auth?.authenticated]);
 
   useEffect(() => {
     const prevPerm = prevWaitingPermRef.current;
     prevWaitingPermRef.current = waitingPermCount;
-    if (prevPerm === 0 && waitingPermCount > 0 && document.hidden) {
+    if (prevPerm === 0 && waitingPermCount > 0 && document.hidden && Boolean(auth?.authenticated)) {
       if (notifyEnabled && 'Notification' in window && Notification.permission === 'granted') {
         try {
           new Notification('Antigravity 需要你的确认', {
@@ -734,19 +718,50 @@ export default function App() {
         }
       }
     }
-  }, [waitingPermCount, notifyEnabled]);
+  }, [waitingPermCount, notifyEnabled, auth?.authenticated]);
 
   useEffect(() => {
+    if (!auth?.authenticated) {
+      document.title = 'Antigravity for fnOS';
+      return;
+    }
     if (waitingPermCount > 0) {
       document.title = '⚠️ 等待确认 · Antigravity';
-    } else if (runningCount > 0) {
-      document.title = `⏳ 处理中 (${runningCount}) · Antigravity`;
+    } else if (effectiveRunningCount > 0) {
+      document.title = `⏳ 处理中 (${effectiveRunningCount}) · Antigravity`;
     } else if (bgDoneAlert) {
       document.title = '✅ 任务完成 · Antigravity';
     } else {
       document.title = 'Antigravity for fnOS';
     }
-  }, [waitingPermCount, runningCount, bgDoneAlert]);
+  }, [auth?.authenticated, waitingPermCount, effectiveRunningCount, bgDoneAlert]);
+
+  if (!auth) {
+    return (
+      <div className="flex h-full items-center justify-center bg-slate-50 text-xs text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+        正在加载 Antigravity for fnOS...
+      </div>
+    );
+  }
+
+  if (!auth.authenticated) {
+    return (
+      <AuthGate
+        initialized={auth.initialized}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onAuthenticated={() => {
+          setAuth((prev) => ({
+            initialized: true,
+            authenticated: true,
+            auth_disabled: prev?.auth_disabled,
+            user: prev?.user,
+          }));
+          void loadAuth();
+        }}
+      />
+    );
+  }
 
   const mobileTitle =
     activeTab === 'chat'
@@ -765,9 +780,9 @@ export default function App() {
           className="relative rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
         >
           <Menu className="h-5 w-5" />
-          {runningCount > 0 && (
+          {effectiveRunningCount > 0 && (
             <span
-              title={`${runningCount} 个对话正在后台运行`}
+              title={`${effectiveRunningCount} 个对话正在后台运行`}
               className="absolute top-1 right-1 h-2 w-2 animate-pulse rounded-full bg-indigo-500 ring-2 ring-white dark:ring-slate-900"
             />
           )}
@@ -820,7 +835,7 @@ export default function App() {
           setMobileMenuOpen(false);
         }}
         sessions={sessions}
-        runningCount={runningCount}
+        runningCount={effectiveRunningCount}
         activeSessionId={activeSession?.id || null}
         onSelectSession={(id) => {
           handleSelectSession(id);
@@ -889,6 +904,7 @@ export default function App() {
             notifyEnabled={notifyEnabled}
             onToggleNotify={() => void handleToggleNotify()}
             onPendingPermCountChange={setWaitingPermCount}
+            onStreamingChange={setActiveChatStreaming}
             onOpenInTerminal={handleOpenInTerminal}
             onGoToSettings={() => isAdmin && setActiveTab('settings')}
             onGoToTerminal={handleOpenLoginTerminal}

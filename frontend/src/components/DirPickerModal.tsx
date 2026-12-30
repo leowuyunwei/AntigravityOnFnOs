@@ -192,7 +192,8 @@ export const DirPickerModal: React.FC<DirPickerModalProps> = ({
             value={manualPath}
             onChange={(e) => setManualPath(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') loadDir(manualPath);
+              const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+              if (e.key === 'Enter' && !isComposing) loadDir(manualPath);
             }}
             className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
           />

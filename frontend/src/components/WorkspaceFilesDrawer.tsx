@@ -72,6 +72,8 @@ export const WorkspaceFilesDrawer: React.FC<WorkspaceFilesDrawerProps> = ({
 
   const loadSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
+  const lastSessionIdRef = useRef<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const loadDir = useCallback(
     async (relPath: string, hidden = showHidden) => {
@@ -98,19 +100,34 @@ export const WorkspaceFilesDrawer: React.FC<WorkspaceFilesDrawerProps> = ({
   );
 
   useEffect(() => {
+    const sessionChanged = lastSessionIdRef.current !== sessionId;
+    if (sessionChanged) {
+      lastSessionIdRef.current = sessionId;
+      setCurrentRel('');
+      setData(null);
+      setPreview(null);
+      setPreviewErr('');
+      setCreatingDir(false);
+      setNewDirName('');
+    }
     if (!open || !sessionId) return;
-    setPreview(null);
-    setPreviewErr('');
-    setCreatingDir(false);
-    setNewDirName('');
-    void loadDir(currentRel, showHidden);
+    if (!sessionChanged) {
+      setPreview(null);
+      setPreviewErr('');
+      setCreatingDir(false);
+      setNewDirName('');
+    }
+    void loadDir(sessionChanged ? '' : currentRel, showHidden);
   }, [open, sessionId]);
 
   useEffect(() => {
-    setCurrentRel('');
-    setData(null);
-    setPreview(null);
-  }, [sessionId]);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -348,7 +365,13 @@ export const WorkspaceFilesDrawer: React.FC<WorkspaceFilesDrawerProps> = ({
                       const ok = await copyToClipboard(preview.content);
                       if (ok) {
                         setCopiedPreview(true);
-                        window.setTimeout(() => setCopiedPreview(false), 1600);
+                        if (copyTimerRef.current !== null) {
+                          window.clearTimeout(copyTimerRef.current);
+                        }
+                        copyTimerRef.current = window.setTimeout(() => {
+                          setCopiedPreview(false);
+                          copyTimerRef.current = null;
+                        }, 1600);
                       }
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"

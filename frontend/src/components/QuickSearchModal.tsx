@@ -259,7 +259,8 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (entries.length === 0) return;
+              const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+              if (isComposing || entries.length === 0) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setActiveIdx((i) => (i + 1) % entries.length);

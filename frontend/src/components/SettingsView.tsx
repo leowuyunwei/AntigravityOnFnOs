@@ -686,7 +686,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleCopyDiagnostics = async () => {
     const lines = [
       '=== Antigravity for fnOS 诊断信息 ===',
-      'App Version: 0.1.49',
+      'App Version: 0.1.50',
       `CLI Installed: ${agyStatus?.installed ? 'yes' : 'no'}`,
       `CLI Version: ${agyStatus?.version || 'unknown'}`,
       `CLI Latest: ${agyStatus?.latest_version || 'unknown'}`,

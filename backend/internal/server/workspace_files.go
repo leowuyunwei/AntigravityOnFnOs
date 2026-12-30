@@ -138,6 +138,10 @@ func (s *Server) handleDownloadSessionFile(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "文件不存在")
 		return
 	}
+	if !info.Mode().IsRegular() {
+		writeError(w, http.StatusBadRequest, "仅支持下载普通文件")
+		return
+	}
 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'none'; script-src 'none'; sandbox")

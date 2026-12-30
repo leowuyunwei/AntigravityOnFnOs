@@ -481,11 +481,57 @@ func evaluateSpecialCommand(base string, args []shellToken, viaXargs bool, in sa
 				}
 			case strings.HasPrefix(v, "--directory="):
 				dir = strings.TrimPrefix(v, "--directory=")
+			case base == "tar" && strings.HasPrefix(v, "-C") && len(v) > 2:
+				dir = strings.TrimPrefix(v, "-C")
+			case base == "unzip" && strings.HasPrefix(v, "-d") && len(v) > 2:
+				dir = strings.TrimPrefix(v, "-d")
 			case base == "7z" && strings.HasPrefix(v, "-o") && len(v) > 2:
 				dir = strings.TrimPrefix(v, "-o")
 			}
 			if dir != "" {
 				if d := checkWritePath(dir, in, false); !d.Allowed {
+					return d
+				}
+			}
+		}
+
+	case "curl", "wget":
+		for i := 0; i < len(args); i++ {
+			v := args[i].value
+			var target string
+			switch {
+			case base == "curl" && (v == "-o" || v == "--output" || v == "--output-dir"):
+				if i+1 < len(args) {
+					target = args[i+1].value
+					i++
+				}
+			case base == "curl" && strings.HasPrefix(v, "--output="):
+				target = strings.TrimPrefix(v, "--output=")
+			case base == "curl" && strings.HasPrefix(v, "--output-dir="):
+				target = strings.TrimPrefix(v, "--output-dir=")
+			case base == "wget" && (v == "-O" || v == "--output-document" || v == "-P" || v == "--directory-prefix"):
+				if i+1 < len(args) {
+					target = args[i+1].value
+					i++
+				}
+			case base == "wget" && strings.HasPrefix(v, "--output-document="):
+				target = strings.TrimPrefix(v, "--output-document=")
+			case base == "wget" && strings.HasPrefix(v, "--directory-prefix="):
+				target = strings.TrimPrefix(v, "--directory-prefix=")
+			case strings.HasPrefix(v, "-") && !strings.HasPrefix(v, "--") && len(v) >= 2:
+				if val, consumesNext, matched := extractDownloadShortFlagTarget(base, v); matched {
+					if consumesNext {
+						if i+1 < len(args) {
+							target = args[i+1].value
+							i++
+						}
+					} else {
+						target = val
+					}
+				}
+			}
+			if target != "" && target != "-" {
+				if d := checkWritePath(target, in, false); !d.Allowed {
 					return d
 				}
 			}
@@ -750,7 +796,11 @@ func checkGeneralArgPath(raw string, in safeApproveInput) safeApproveDecision {
 			return safeApproveDecision{Allowed: true}
 		}
 	} else if strings.HasPrefix(t, "-") {
-		return safeApproveDecision{Allowed: true}
+		if extracted, ok := extractShortFlagAbsPath(t); ok {
+			t = extracted
+		} else {
+			return safeApproveDecision{Allowed: true}
+		}
 	}
 	if strings.Contains(t, "://") {
 		return safeApproveDecision{Allowed: true}
@@ -784,6 +834,76 @@ func checkGeneralArgPath(raw string, in safeApproveInput) safeApproveDecision {
 		}
 	}
 	return safeApproveDecision{Allowed: true}
+}
+
+func extractDownloadShortFlagTarget(base, v string) (val string, consumesNext bool, matched bool) {
+	if !strings.HasPrefix(v, "-") || strings.HasPrefix(v, "--") || len(v) < 2 {
+		return "", false, false
+	}
+	flags := v[1:]
+	for idx := 0; idx < len(flags); idx++ {
+		ch := flags[idx]
+		if base == "curl" && ch == 'o' {
+			if idx+1 < len(flags) {
+				return flags[idx+1:], false, true
+			}
+			return "", true, true
+		}
+		if base == "wget" && (ch == 'O' || ch == 'P') {
+			if idx+1 < len(flags) {
+				return flags[idx+1:], false, true
+			}
+			return "", true, true
+		}
+		// Only skip known boolean short flags so value-bearing flags like -dfoo or -uuser:pass
+		// do not falsely match an embedded 'o'/'O'/'P' character.
+		if base == "curl" {
+			switch ch {
+			case 's', 'S', 'L', 'k', 'i', 'I', 'v', 'f', 'G', 'J', 'O', 'Z', 'q', 'g', '4', '6', '0', 'N':
+				continue
+			default:
+				return "", false, false
+			}
+		}
+		if base == "wget" {
+			switch ch {
+			case 'q', 'v', 'n', 'r', 'c', 'N', 'p', 'k', 'K', 'E', 'H', 'm', 'x', 'b', '4', '6', 'S', 'd':
+				continue
+			default:
+				return "", false, false
+			}
+		}
+	}
+	return "", false, false
+}
+
+func extractShortFlagAbsPath(t string) (string, bool) {
+	if !strings.HasPrefix(t, "-") || strings.HasPrefix(t, "--") || len(t) <= 3 {
+		return "", false
+	}
+	idx := strings.IndexByte(t[2:], '/')
+	if idx < 0 {
+		return "", false
+	}
+	slashIdx := 2 + idx
+	pathPart := t[slashIdx:]
+	if len(pathPart) <= 1 {
+		return "", false
+	}
+	prefix := t[1:slashIdx]
+	if strings.HasSuffix(prefix, "=") {
+		prefix = prefix[:len(prefix)-1]
+	}
+	if len(prefix) == 0 {
+		return "", false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return "", false
+		}
+	}
+	return pathPart, true
 }
 
 func isHardSystemConfigArg(clean string, in safeApproveInput) bool {

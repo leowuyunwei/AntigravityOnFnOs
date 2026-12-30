@@ -142,6 +142,7 @@ func ListWorkspaceFiles(workspaceDir, relPath string, showHidden bool) (*Workspa
 		}
 		full := filepath.Join(absDir, name)
 		isDir := de.IsDir()
+		isRegular := !isDir
 		var size int64
 		var modTime string
 
@@ -154,11 +155,13 @@ func ListWorkspaceFiles(workspaceDir, relPath string, showHidden bool) (*Workspa
 				continue
 			}
 			isDir = targetStat.IsDir()
+			isRegular = targetStat.Mode().IsRegular()
 			if !isDir {
 				size = targetStat.Size()
 			}
 			modTime = targetStat.ModTime().UTC().Format(time.RFC3339)
 		} else if info, infoErr := de.Info(); infoErr == nil {
+			isRegular = info.Mode().IsRegular()
 			if !isDir {
 				size = info.Size()
 			}
@@ -175,8 +178,8 @@ func ListWorkspaceFiles(workspaceDir, relPath string, showHidden bool) (*Workspa
 			IsDir:   isDir,
 			Size:    size,
 			ModTime: modTime,
-			IsImage: !isDir && isWorkspaceImageExt(name),
-			IsText:  !isDir && isWorkspaceTextExt(name),
+			IsImage: isRegular && isWorkspaceImageExt(name),
+			IsText:  isRegular && isWorkspaceTextExt(name),
 		})
 	}
 
@@ -221,6 +224,9 @@ func ReadWorkspaceFilePreview(workspaceDir, relPath string, maxBytes int64) (*Wo
 	}
 	if st.IsDir() {
 		return nil, errors.New("不能预览文件夹")
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("仅支持预览普通文件")
 	}
 
 	f, err := os.Open(absPath)

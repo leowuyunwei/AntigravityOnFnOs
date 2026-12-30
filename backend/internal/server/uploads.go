@@ -151,7 +151,7 @@ func (s *Server) sanitizeChatAttachments(sessionID string, user RequestUser, raw
 			return nil, nil, errors.New("无效的附件路径")
 		}
 		info, err := os.Stat(fullPath)
-		if err != nil || info.IsDir() {
+		if err != nil || info.IsDir() || !info.Mode().IsRegular() {
 			return nil, nil, errors.New("附件文件不存在")
 		}
 
@@ -319,6 +319,94 @@ func (s *Server) cleanupSessionUploads(sessionID string) {
 	_ = os.RemoveAll(target)
 }
 
+func copyRegularFile(srcPath, dstPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return err
+	}
+	return dst.Close()
+}
+
+// cloneSessionUploadsForFork copies attachment files owned by srcSessionID into dstSessionID
+// and rewrites each copied attachment's Path and URL in msgs. Returns true if any message changed.
+func (s *Server) cloneSessionUploadsForFork(srcSessionID, dstSessionID string, msgs []session.Message) bool {
+	srcSeg, ok := validatePathSegment(strings.TrimSpace(srcSessionID))
+	if !ok {
+		return false
+	}
+	dstSeg, ok := validatePathSegment(strings.TrimSpace(dstSessionID))
+	if !ok || srcSeg == dstSeg {
+		return false
+	}
+
+	base := filepath.Clean(s.uploadsBaseDir())
+	srcDir := filepath.Join(base, srcSeg)
+	dstDir := filepath.Join(base, dstSeg)
+	urlPrefix := "/api/uploads/" + srcSeg + "/"
+
+	copied := make(map[string]bool)
+	changed := false
+
+	for i := range msgs {
+		for j := range msgs[i].Attachments {
+			att := &msgs[i].Attachments[j]
+			var filename string
+
+			rawURL := strings.TrimSpace(att.URL)
+			if s.gatewayPrefix != "" && strings.HasPrefix(rawURL, s.gatewayPrefix+"/") {
+				rawURL = strings.TrimPrefix(rawURL, s.gatewayPrefix)
+			}
+			if strings.HasPrefix(rawURL, urlPrefix) {
+				filename = strings.TrimPrefix(rawURL, urlPrefix)
+			} else if rawPath := strings.TrimSpace(att.Path); rawPath != "" {
+				rel, err := filepath.Rel(srcDir, filepath.Clean(rawPath))
+				if err == nil && rel != "." && rel != ".." && !strings.ContainsAny(rel, "/\\") {
+					filename = rel
+				}
+			}
+
+			filename, ok := validatePathSegment(filename)
+			if !ok {
+				continue
+			}
+
+			srcFile := filepath.Join(srcDir, filename)
+			info, err := os.Stat(srcFile)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+
+			dstFile := filepath.Join(dstDir, filename)
+			if !copied[filename] {
+				if err := os.MkdirAll(dstDir, 0o750); err != nil {
+					continue
+				}
+				if err := copyRegularFile(srcFile, dstFile); err != nil {
+					continue
+				}
+				copied[filename] = true
+			}
+
+			att.Path = dstFile
+			att.URL = "/api/uploads/" + dstSeg + "/" + filename
+			changed = true
+		}
+	}
+
+	return changed
+}
+
 func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
 	sessionID, ok := validatePathSegment(r.PathValue("sessionId"))
 	if !ok {
@@ -355,7 +443,7 @@ func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	info, err := os.Stat(fullPath)
-	if err != nil || info.IsDir() {
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
 		writeError(w, http.StatusNotFound, "文件不存在")
 		return
 	}
