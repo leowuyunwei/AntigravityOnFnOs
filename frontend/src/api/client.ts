@@ -278,6 +278,7 @@ export const api = {
     title?: string;
     workspace?: string;
     workspace_folder?: string;
+    no_workspace?: boolean;
     extra_dirs?: string[];
     model?: string;
     effort?: string;
@@ -294,6 +295,7 @@ export const api = {
       title?: string;
       workspace?: string;
       workspace_folder?: string;
+      no_workspace?: boolean;
       extra_dirs?: string[];
       model?: string;
       effort?: string;

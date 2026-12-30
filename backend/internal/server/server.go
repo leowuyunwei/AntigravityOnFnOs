@@ -780,11 +780,14 @@ func normalizePermissionMode(raw string, allowBypass bool) (string, bool) {
 	}
 }
 
+const noWorkspaceContextPrefix = "<chat_mode_context>\n当前会话处于「无工作区纯对话模式」，未关联任何本地或 NAS 文件夹。请直接以自然对话方式回答问题，不要扫描、列出、读取或修改本地磁盘或 NAS 文件（用户本条消息明确附带的上传附件除外）。如果用户希望查看、整理或修改 NAS 中的文件，请友好提示他们切换到「Work 工作」模式或点击「关联文件夹」。\n</chat_mode_context>\n\n"
+
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title           string   `json:"title"`
 		Workspace       string   `json:"workspace"`
 		WorkspaceFolder *string  `json:"workspace_folder"`
+		NoWorkspace     *bool    `json:"no_workspace"`
 		ExtraDirs       []string `json:"extra_dirs"`
 		Model           string   `json:"model"`
 		Effort          string   `json:"effort"`
@@ -796,8 +799,12 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	user := s.currentUser(r)
 	rootA := s.userWorkspaceRoot(user)
 	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
+	noWorkspace := body.NoWorkspace != nil && *body.NoWorkspace
 
-	if rootA != "" {
+	if noWorkspace {
+		body.Workspace = ""
+		body.ExtraDirs = nil
+	} else if rootA != "" {
 		if body.WorkspaceFolder != nil {
 			resolved, err := fsapi.ResolveScopedWorkspace(rootA, *body.WorkspaceFolder)
 			if err != nil {
@@ -853,7 +860,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sess, err := s.sessStore.CreateWithOwner(user.ID, user.Username, body.Title, body.Workspace, body.ExtraDirs, body.Model, body.Effort, body.PermissionMode)
+	sess, err := s.sessStore.CreateWithOwnerAndMode(user.ID, user.Username, body.Title, body.Workspace, noWorkspace, body.ExtraDirs, body.Model, body.Effort, body.PermissionMode)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -880,7 +887,7 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	_, user, err := s.getAccessibleSession(r, id)
+	existingSess, user, err := s.getAccessibleSession(r, id)
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "会话不存在")
@@ -893,6 +900,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		Title           *string   `json:"title"`
 		Workspace       *string   `json:"workspace"`
 		WorkspaceFolder *string   `json:"workspace_folder"`
+		NoWorkspace     *bool     `json:"no_workspace"`
 		ExtraDirs       *[]string `json:"extra_dirs"`
 		Model           *string   `json:"model"`
 		Effort          *string   `json:"effort"`
@@ -907,39 +915,65 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 
 	rootA := s.userWorkspaceRoot(user)
 	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
+	targetNoWorkspace := existingSess.NoWorkspace
 	var resolvedWS *string
-	if rootA != "" && body.WorkspaceFolder != nil {
-		resolved, resErr := fsapi.ResolveScopedWorkspace(rootA, *body.WorkspaceFolder)
-		if resErr != nil {
-			writeError(w, http.StatusBadRequest, resErr.Error())
-			return
-		}
-		resolvedWS = &resolved
-	} else if body.Workspace != nil {
-		ws := strings.TrimSpace(*body.Workspace)
-		if strictScoped {
-			if ws == "" {
-				ws = rootA
-			} else if !fsapi.IsWithinRoot(rootA, ws) {
-				writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+
+	if body.NoWorkspace != nil && *body.NoWorkspace {
+		targetNoWorkspace = true
+		empty := ""
+		resolvedWS = &empty
+	} else {
+		if rootA != "" && body.WorkspaceFolder != nil {
+			resolved, resErr := fsapi.ResolveScopedWorkspace(rootA, *body.WorkspaceFolder)
+			if resErr != nil {
+				writeError(w, http.StatusBadRequest, resErr.Error())
 				return
 			}
+			resolvedWS = &resolved
+			targetNoWorkspace = false
+		} else if body.Workspace != nil {
+			ws := strings.TrimSpace(*body.Workspace)
+			if strictScoped {
+				if ws == "" {
+					ws = rootA
+				} else if !fsapi.IsWithinRoot(rootA, ws) {
+					writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+					return
+				}
+			}
+			resolvedWS = &ws
+			if ws != "" {
+				targetNoWorkspace = false
+			}
 		}
-		resolvedWS = &ws
-	}
-	if strictScoped && body.ExtraDirs != nil {
-		for _, d := range *body.ExtraDirs {
-			trimmed := strings.TrimSpace(d)
-			if trimmed != "" && !fsapi.IsWithinRoot(rootA, trimmed) {
-				writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
-				return
+		if body.NoWorkspace != nil && !*body.NoWorkspace {
+			targetNoWorkspace = false
+			if resolvedWS == nil {
+				defWS := s.cfgStore.Get().DefaultWorkspace
+				if rootA != "" {
+					defWS = rootA
+				}
+				resolvedWS = &defWS
+			}
+		}
+		if strictScoped && body.ExtraDirs != nil {
+			for _, d := range *body.ExtraDirs {
+				trimmed := strings.TrimSpace(d)
+				if trimmed != "" && !fsapi.IsWithinRoot(rootA, trimmed) {
+					writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+					return
+				}
 			}
 		}
 	}
 
+	noWorkspaceChanged := targetNoWorkspace != existingSess.NoWorkspace
+	workspaceChanged := !targetNoWorkspace && resolvedWS != nil && *resolvedWS != existingSess.Workspace
+
 	onlyArchiveMeta := (body.Archived != nil || body.Pinned != nil) &&
 		body.Title == nil &&
 		resolvedWS == nil &&
+		body.NoWorkspace == nil &&
 		body.ExtraDirs == nil &&
 		body.Model == nil &&
 		body.Effort == nil &&
@@ -949,11 +983,20 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		if body.Title != nil && strings.TrimSpace(*body.Title) != "" {
 			sess.Title = strings.TrimSpace(*body.Title)
 		}
-		if resolvedWS != nil {
-			sess.Workspace = *resolvedWS
+		sess.NoWorkspace = targetNoWorkspace
+		if targetNoWorkspace {
+			sess.Workspace = ""
+			sess.ExtraDirs = nil
+		} else {
+			if resolvedWS != nil {
+				sess.Workspace = *resolvedWS
+			}
+			if body.ExtraDirs != nil {
+				sess.ExtraDirs = append([]string(nil), (*body.ExtraDirs)...)
+			}
 		}
-		if body.ExtraDirs != nil {
-			sess.ExtraDirs = append([]string(nil), (*body.ExtraDirs)...)
+		if noWorkspaceChanged {
+			sess.ConversationID = ""
 		}
 		if body.Model != nil {
 			sess.Model = strings.TrimSpace(*body.Model)
@@ -1000,8 +1043,10 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if body.Archived != nil && *body.Archived {
-		s.runMgr.Cancel(id)
+	if (body.Archived != nil && *body.Archived) || noWorkspaceChanged || workspaceChanged {
+		if body.Archived != nil && *body.Archived {
+			s.runMgr.Cancel(id)
+		}
 		s.agyMgr.CloseSession(id)
 	}
 	writeJSON(w, http.StatusOK, sessionDetailResponse{
@@ -1052,6 +1097,12 @@ func (s *Server) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 	hits := make([]session.SearchHit, 0, len(rawHits))
 	lq := strings.ToLower(q)
 	for _, h := range rawHits {
+		if h.NoWorkspace {
+			h.Workspace = ""
+			h.WorkspaceLabel = ""
+			hits = append(hits, h)
+			continue
+		}
 		if rootA != "" {
 			h.WorkspaceLabel = fsapi.FormatWorkspaceLabel(rootA, h.Workspace)
 		}
@@ -1108,7 +1159,13 @@ func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
 
 	rootA := s.userWorkspaceRoot(user)
 	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
-	if strictScoped {
+	if forked.NoWorkspace {
+		if forked.Workspace != "" || len(forked.ExtraDirs) > 0 {
+			forked.Workspace = ""
+			forked.ExtraDirs = nil
+			needUpdate = true
+		}
+	} else if strictScoped {
 		if strings.TrimSpace(forked.Workspace) == "" || !fsapi.IsWithinRoot(rootA, forked.Workspace) {
 			forked.Workspace = rootA
 			needUpdate = true
@@ -1268,7 +1325,7 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 
 	rootA := s.userWorkspaceRoot(user)
 	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
-	if strictScoped {
+	if strictScoped && !sess.NoWorkspace {
 		if body.Workspace != "" && !fsapi.IsWithinRoot(rootA, body.Workspace) {
 			writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
 			return
@@ -1314,14 +1371,16 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 			cur.Archived = false
 			cur.ArchivedAt = nil
 		}
-		if body.Workspace != "" {
-			cur.Workspace = body.Workspace
-		}
-		if strictScoped && (cur.Workspace == "" || !fsapi.IsWithinRoot(rootA, cur.Workspace)) {
-			cur.Workspace = rootA
-		}
-		if body.ExtraDirs != nil {
-			cur.ExtraDirs = append([]string(nil), body.ExtraDirs...)
+		if !cur.NoWorkspace {
+			if body.Workspace != "" {
+				cur.Workspace = body.Workspace
+			}
+			if strictScoped && (cur.Workspace == "" || !fsapi.IsWithinRoot(rootA, cur.Workspace)) {
+				cur.Workspace = rootA
+			}
+			if body.ExtraDirs != nil {
+				cur.ExtraDirs = append([]string(nil), body.ExtraDirs...)
+			}
 		}
 		if body.Model != nil && strings.TrimSpace(*body.Model) != "" {
 			cur.Model = strings.TrimSpace(*body.Model)
@@ -1377,7 +1436,13 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	if priorContextPrefix != "" {
 		effectivePrompt = priorContextPrefix + effectivePrompt
 	}
-	effectiveExtraDirs := append([]string(nil), sess.ExtraDirs...)
+	if sess.NoWorkspace && sess.ConversationID == "" {
+		effectivePrompt = noWorkspaceContextPrefix + effectivePrompt
+	}
+	var effectiveExtraDirs []string
+	if !sess.NoWorkspace {
+		effectiveExtraDirs = append([]string(nil), sess.ExtraDirs...)
+	}
 	if len(cleanAttachments) > 0 {
 		var sb strings.Builder
 		if effectivePrompt != "" {
@@ -1419,8 +1484,12 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	defer sw.Close()
 
 	scopedRoot := ""
-	if strictScoped {
+	if strictScoped && !sess.NoWorkspace {
 		scopedRoot = rootA
+	}
+	reqWorkspace := sess.Workspace
+	if sess.NoWorkspace {
+		reqWorkspace = ""
 	}
 	// Subscribe before starting the background goroutine so no initial events are missed.
 	snap, sub := run.subscribe()
@@ -1428,7 +1497,8 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 		SessionID:      sess.ID,
 		Prompt:         effectivePrompt,
 		ConversationID: sess.ConversationID,
-		Workspace:      sess.Workspace,
+		Workspace:      reqWorkspace,
+		NoWorkspace:    sess.NoWorkspace,
 		ScopedRoot:     scopedRoot,
 		ExtraDirs:      effectiveExtraDirs,
 		Model:          sess.Model,

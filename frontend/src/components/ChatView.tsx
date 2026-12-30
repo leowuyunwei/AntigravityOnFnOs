@@ -549,6 +549,7 @@ interface ChatViewProps {
   onCreateSession: (opts?: {
     workspaceFolder?: string;
     novicePreset?: NovicePresetId;
+    noWorkspace?: boolean;
   }) => Promise<ChatSession | null>;
   onRenameSession?: (id: string, title: string) => Promise<void>;
   onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
@@ -988,6 +989,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [inlineCreating, setInlineCreating] = useState(false);
   const [pendingFolder, setPendingFolder] = useState<string | null>(null);
   const [pendingNovicePreset, setPendingNovicePreset] = useState<NovicePresetId>('chat');
+  const [pendingNoWorkspace, setPendingNoWorkspace] = useState(true);
 
   // Attachments state
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
@@ -1424,6 +1426,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setActiveMatchIdx(0);
     if (!session?.id) {
       setPendingNovicePreset('chat');
+      setPendingNoWorkspace(true);
+      setFilesDrawerOpen(false);
+    } else if (session.no_workspace) {
+      setFilesDrawerOpen(false);
     }
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
@@ -1692,6 +1698,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const updateMeta = async (patch: {
     workspace?: string;
     workspace_folder?: string;
+    no_workspace?: boolean;
     extra_dirs?: string[];
     model?: string;
     effort?: string;
@@ -1699,19 +1706,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }) => {
     let target = session;
     if (!target) {
+      const wantNoWS =
+        patch.no_workspace !== undefined
+          ? patch.no_workspace
+          : patch.workspace_folder !== undefined || patch.workspace !== undefined
+            ? false
+            : isNovice && pendingNoWorkspace;
       target = await onCreateSession({
         ...(patch.workspace_folder !== undefined
           ? { workspaceFolder: patch.workspace_folder }
           : {}),
         ...(isNovice ? { novicePreset: pendingNovicePreset } : {}),
+        noWorkspace: wantNoWS,
       });
       if (!target) return;
+      const rest = { ...patch };
       if (patch.workspace_folder !== undefined) {
-        const rest = { ...patch };
         delete rest.workspace_folder;
-        if (Object.keys(rest).length === 0) return;
-        patch = rest;
       }
+      if (wantNoWS && patch.no_workspace) {
+        delete rest.no_workspace;
+      }
+      if (Object.keys(rest).length === 0) return;
+      patch = rest;
     }
     try {
       const updated = await api.updateSession(target.id, patch);
@@ -1729,9 +1746,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     let active = session;
     if (!active) {
       skipAttachmentClearForRef.current = null;
+      const wantNoWS = isNovice && pendingNoWorkspace;
       active = await onCreateSession({
-        ...(isScoped ? { workspaceFolder: pendingFolder ?? '' } : {}),
+        ...(isScoped && !wantNoWS ? { workspaceFolder: pendingFolder ?? '' } : {}),
         ...(isNovice ? { novicePreset: pendingNovicePreset } : {}),
+        noWorkspace: wantNoWS,
       });
       if (!active) {
         setUploadError('无法创建会话以保存附件');
@@ -1788,9 +1807,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     let active = session;
     if (!active) {
+      const wantNoWS = isNovice && pendingNoWorkspace;
       active = await onCreateSession({
-        ...(isScoped ? { workspaceFolder: pendingFolder ?? '' } : {}),
+        ...(isScoped && !wantNoWS ? { workspaceFolder: pendingFolder ?? '' } : {}),
         ...(isNovice ? { novicePreset: pendingNovicePreset } : {}),
+        noWorkspace: wantNoWS,
       });
       if (!active) return;
     }
@@ -1868,7 +1889,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         active.id,
         {
           prompt,
-          ...(isScoped
+          ...(isScoped || active.no_workspace
             ? {}
             : {
                 workspace: active.workspace,
@@ -1981,6 +2002,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const isScoped = Boolean(settings?.workspace_scoped);
+  const isNoWorkspace = session ? Boolean(session.no_workspace) : isNovice && pendingNoWorkspace;
+  const hasWorkspace = !isNoWorkspace;
   const workspace = session?.workspace || settings?.default_workspace || '/vol1';
   const effectiveRootName =
     inlineRootName || settings?.workspace_root_name || '我的工作区';
@@ -1989,6 +2012,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     (pendingFolder
       ? `${effectiveRootName} / ${pendingFolder}`
       : effectiveRootName);
+  const friendlyWorkspaceName = useMemo(() => {
+    if (isNoWorkspace) return '纯对话（无工作区）';
+    if (isScoped) return workspaceLabel;
+    const parts = workspace.split('/').filter(Boolean);
+    return parts[parts.length - 1] || workspace;
+  }, [isNoWorkspace, isScoped, workspaceLabel, workspace]);
   const extraDirs = session?.extra_dirs || [];
   const model = session?.model ?? settings?.default_model ?? '';
   const effort = session?.effort ?? settings?.default_effort ?? '';
@@ -2145,7 +2174,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Load direct subfolders of Folder A for the friendly welcome screen when scoped
   useEffect(() => {
-    if (!isScoped || messages.length > 0) return;
+    if (!isScoped || !hasWorkspace || messages.length > 0) return;
     let cancelled = false;
     setInlineFoldersLoading(true);
     setInlineFolderErr('');
@@ -2167,18 +2196,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isScoped, messages.length, session?.id, settings?.workspace_root_name]);
+  }, [isScoped, hasWorkspace, messages.length, session?.id, settings?.workspace_root_name]);
 
   const handleInlinePickFolder = async (folderName: string) => {
     setInlineFolderErr('');
+    setPendingFolder(folderName);
+    setPendingNoWorkspace(false);
     if (!session) {
-      setPendingFolder(folderName);
       await onCreateSession({
         workspaceFolder: folderName,
+        noWorkspace: false,
         ...(isNovice ? { novicePreset: pendingNovicePreset } : {}),
       });
     } else {
-      await updateMeta({ workspace_folder: folderName });
+      await updateMeta({ no_workspace: false, workspace_folder: folderName });
     }
   };
 
@@ -2253,7 +2284,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const title = session?.title || '新对话';
     const payload = {
       title,
-      workspace: isScoped ? workspaceLabel : workspace,
+      workspace: isNoWorkspace ? '无工作区（纯对话）' : isScoped ? workspaceLabel : workspace,
       model: isNovice
         ? activeNovicePreset === 'work'
           ? novicePresets.work.resolvedLabel
@@ -2295,7 +2326,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const lines: string[] = [
       `# ${title}`,
       '',
-      `- 工作区：\`${isScoped ? workspaceLabel : workspace}\``,
+      `- 工作区：\`${isNoWorkspace ? '无工作区（纯对话）' : isScoped ? workspaceLabel : workspace}\``,
       `- 模型：${modelLabel}`,
       `- 导出时间：${new Date().toLocaleString()}`,
       '',
@@ -2366,12 +2397,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleSelectNovicePreset = async (preset: NovicePresetId) => {
     setPendingNovicePreset(preset);
-    if (!session) return;
     const target = novicePresets[preset];
+    if (preset === 'chat') {
+      if (!session) {
+        setPendingNoWorkspace(true);
+        return;
+      }
+      if (messages.length === 0) {
+        setPendingNoWorkspace(true);
+        setFilesDrawerOpen(false);
+        await updateMeta({
+          model: target.model,
+          effort: target.effort,
+          permission_mode: settings?.auto_approve ? 'auto-safe' : 'default',
+          no_workspace: true,
+        });
+      } else {
+        await updateMeta({
+          model: target.model,
+          effort: target.effort,
+          permission_mode: settings?.auto_approve ? 'auto-safe' : 'default',
+        });
+      }
+      return;
+    }
+
+    // Switching to Work mode requires a workspace.
+    setPendingNoWorkspace(false);
+    if (!session) return;
     await updateMeta({
       model: target.model,
       effort: target.effort,
       permission_mode: settings?.auto_approve ? 'auto-safe' : 'default',
+      ...(session.no_workspace
+        ? {
+            no_workspace: false,
+            ...(isScoped ? { workspace_folder: pendingFolder ?? '' } : {}),
+          }
+        : {}),
     });
   };
 
@@ -2411,8 +2474,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="flex items-center justify-between gap-2">
           {/* Session title (desktop only; mobile already displays title in App top bar) */}
           <div className="group hidden min-w-0 items-center gap-2 lg:flex">
-            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
-              <Sparkles className="h-3.5 w-3.5" />
+            <span
+              className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+                isNovice && hasWorkspace
+                  ? 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400'
+                  : 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400'
+              }`}
+            >
+              {isNovice ? (
+                hasWorkspace ? (
+                  <FolderOpen className="h-3.5 w-3.5" />
+                ) : (
+                  <MessageCircle className="h-3.5 w-3.5" />
+                )
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
             </span>
             {editingHeaderTitle && session ? (
               <input
@@ -2521,7 +2598,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </span>
             )}
 
-            {onToggleNotify && (
+            {!isNovice && onToggleNotify && (
               <button
                 type="button"
                 onClick={onToggleNotify}
@@ -2545,19 +2622,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
             )}
 
-            {session && (
+            {session && hasWorkspace && (
               <button
                 type="button"
                 onClick={() => setFilesDrawerOpen(true)}
                 className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-amber-300 hover:text-amber-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-amber-500/50 dark:hover:text-amber-300"
-                title="浏览、预览和下载工作区文件"
+                title={isNovice ? '查看文件夹里的内容' : '浏览、预览和下载工作区文件'}
               >
                 <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
                 <span className="hidden sm:inline">文件</span>
               </button>
             )}
 
-            {session && !session.archived && onPinSession && (
+            {!isNovice && session && !session.archived && onPinSession && (
               <button
                 type="button"
                 onClick={() => void onPinSession(session.id, !session.pinned)}
@@ -2610,6 +2687,48 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </button>
                 {moreMenuOpen && (
                   <div className="ui-pop-in absolute top-full right-0 z-30 mt-1.5 w-48 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                    {isNovice && !session.archived && onPinSession && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          void onPinSession(session.id, !session.pinned);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        {session.pinned ? (
+                          <PinOff className="h-3.5 w-3.5 text-amber-500" />
+                        ) : (
+                          <Pin className="h-3.5 w-3.5 text-amber-500" />
+                        )}
+                        <span>{session.pinned ? '取消置顶' : '置顶对话'}</span>
+                      </button>
+                    )}
+                    {isNovice && onToggleNotify && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onToggleNotify();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        {notifyEnabled ? (
+                          <Bell className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <BellOff className="h-3.5 w-3.5 text-slate-400" />
+                        )}
+                        <span className="flex-1">{notifyEnabled ? '关闭完成提醒' : '开启完成提醒'}</span>
+                        {notifyEnabled && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        )}
+                      </button>
+                    )}
+                    {isNovice &&
+                      ((!session.archived && onPinSession) || onToggleNotify) &&
+                      (onForkSession || messages.length > 0) && (
+                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                      )}
                     {onForkSession && (
                       <button
                         type="button"
@@ -2620,7 +2739,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                       >
                         <GitBranch className="h-3.5 w-3.5 text-indigo-500" />
-                        <span>分支 / 复制对话</span>
+                        <span>{isNovice ? '复制为新对话' : '分支 / 复制对话'}</span>
                       </button>
                     )}
                     {messages.length > 0 && (
@@ -2634,19 +2753,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
                           <Download className="h-3.5 w-3.5 text-emerald-500" />
-                          <span>导出 Markdown (.md)</span>
+                          <span>{isNovice ? '导出聊天记录' : '导出 Markdown (.md)'}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMoreMenuOpen(false);
-                            handleExportJSON();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                        >
-                          <FileText className="h-3.5 w-3.5 text-sky-500" />
-                          <span>导出 JSON (.json)</span>
-                        </button>
+                        {!isNovice && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              handleExportJSON();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-sky-500" />
+                            <span>导出 JSON (.json)</span>
+                          </button>
+                        )}
                       </>
                     )}
                     {onClearSession && messages.length > 0 && !streaming && (
@@ -2670,7 +2791,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           }`}
                         >
                           <Eraser className="h-3.5 w-3.5 shrink-0" />
-                          <span>{confirmClearInMenu ? '再次点击确认清空' : '清空消息记录'}</span>
+                          <span>
+                            {confirmClearInMenu
+                              ? '再次点击确认清空'
+                              : isNovice
+                                ? '清空对话记录'
+                                : '清空消息记录'}
+                          </span>
                         </button>
                       </>
                     )}
@@ -2844,54 +2971,82 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </h2>
               <p className="mt-1.5 max-w-md text-xs text-slate-500 dark:text-slate-400">
                 {isNovice
-                  ? isScoped
-                    ? '选一个文件夹就能开始聊天或整理资料'
-                    : '有什么想聊的或要帮忙的，直接告诉我即可'
+                  ? isNoWorkspace
+                    ? '轻松聊天、提问、写文案或发图识别，无需选择文件夹'
+                    : activeNovicePreset === 'chat'
+                      ? `快速对话模式 · 已关联「${friendlyWorkspaceName}」`
+                      : `深度工作模式 · 帮你整理「${friendlyWorkspaceName}」里的文件和资料`
                   : isScoped
                     ? '选择或新建一个文件夹，告诉我你想做什么即可开始'
                     : '直接提问、分析代码、处理 NAS 文件或输入 / 呼出快捷命令'}
               </p>
 
               {isNovice && (
-                <div className="mt-4 grid w-full max-w-md grid-cols-2 gap-2">
+                <div className="mt-5 grid w-full max-w-lg grid-cols-1 gap-3 sm:grid-cols-2">
                   <button
                     type="button"
                     onClick={() => void handleSelectNovicePreset('chat')}
-                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition ${
+                    className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition duration-150 ${
                       activeNovicePreset === 'chat'
-                        ? 'border-indigo-400 bg-indigo-50/80 text-indigo-800 shadow-2xs dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300'
+                        ? 'border-indigo-400 bg-indigo-50/75 text-indigo-900 shadow-xs ring-1 ring-indigo-300/60 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-100 dark:ring-indigo-500/30'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300'
                     }`}
                   >
-                    <MessageCircle className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-400" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold">Chat 对话</div>
-                      <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                        日常轻松问答
+                    <span
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        activeNovicePreset === 'chat'
+                          ? 'bg-indigo-600 text-white shadow-xs dark:bg-indigo-500'
+                          : 'bg-indigo-50 text-indigo-500 dark:bg-indigo-500/15 dark:text-indigo-400'
+                      }`}
+                    >
+                      <MessageCircle className="h-4.5 w-4.5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold">Chat 对话</span>
+                        <span className="rounded-full bg-indigo-100/90 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-200">
+                          免选文件夹
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                        日常问答、写作、翻译、识图，不访问 NAS 文件
                       </div>
                     </div>
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleSelectNovicePreset('work')}
-                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition ${
+                    className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition duration-150 ${
                       activeNovicePreset === 'work'
-                        ? 'border-indigo-400 bg-indigo-50/80 text-indigo-800 shadow-2xs dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300'
+                        ? 'border-amber-400 bg-amber-50/75 text-amber-950 shadow-xs ring-1 ring-amber-300/60 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-100 dark:ring-amber-500/30'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300'
                     }`}
                   >
-                    <Briefcase className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-400" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold">Work 工作</div>
-                      <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                        整理文件与复杂任务
+                    <span
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        activeNovicePreset === 'work'
+                          ? 'bg-amber-500 text-white shadow-xs dark:bg-amber-500'
+                          : 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400'
+                      }`}
+                    >
+                      <Briefcase className="h-4.5 w-4.5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold">Work 工作</span>
+                        <span className="rounded-full bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-500/25 dark:text-amber-200">
+                          管理文件夹
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                        读写 NAS 文件夹，整理资料与深度任务
                       </div>
                     </div>
                   </button>
                 </div>
               )}
 
-              {isScoped && (
+              {isScoped && hasWorkspace && (
                 <div className="mt-5 w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs dark:border-slate-800 dark:bg-slate-900/80">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
@@ -2902,15 +3057,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           : `先在「${effectiveRootName}」里选一个工作文件夹`}
                       </span>
                     </div>
-                    {session && (
-                      <button
-                        type="button"
-                        onClick={() => setScopedPickerOpen(true)}
-                        className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-                      >
-                        换一个
-                      </button>
-                    )}
+                    <div className="flex items-center gap-3">
+                      {isNovice && activeNovicePreset === 'chat' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingNoWorkspace(true);
+                            if (session) void updateMeta({ no_workspace: true });
+                          }}
+                          className="text-xs font-medium text-slate-500 hover:text-indigo-600 hover:underline dark:text-slate-400 dark:hover:text-indigo-300"
+                        >
+                          切回纯对话
+                        </button>
+                      )}
+                      {session && (
+                        <button
+                          type="button"
+                          onClick={() => setScopedPickerOpen(true)}
+                          className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                        >
+                          换一个
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -2991,70 +3160,148 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
 
+              {!isScoped && isNovice && hasWorkspace && (
+                <div className="mt-5 flex w-full max-w-lg flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-left shadow-xs dark:border-slate-800 dark:bg-slate-900/80">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400">
+                      <FolderOpen className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        当前工作文件夹：{friendlyWorkspaceName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        可帮你查看、总结或整理这个文件夹里的内容
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3">
+                    {activeNovicePreset === 'chat' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingNoWorkspace(true);
+                          if (session) void updateMeta({ no_workspace: true });
+                        }}
+                        className="text-xs font-medium text-slate-500 hover:text-indigo-600 hover:underline dark:text-slate-400 dark:hover:text-indigo-300"
+                      >
+                        切回纯对话
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPickerMode('workspace')}
+                      className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      更换文件夹
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {(isScoped
-                  ? [
-                      {
-                        text: '帮我看看这个文件夹里现在有哪些文件',
-                        icon: <FolderOpen className="h-3.5 w-3.5" />,
-                        tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
-                      },
-                      {
-                        text: '帮我把文件夹里的文档按主题整理一下',
-                        icon: <FileText className="h-3.5 w-3.5" />,
-                        tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
-                      },
-                      {
-                        text: '帮我写一份详细的周末旅行计划',
-                        icon: <Sparkles className="h-3.5 w-3.5" />,
-                        tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
-                      },
-                      {
-                        text: '把我的零散笔记总结成清晰的清单',
-                        icon: <Zap className="h-3.5 w-3.5" />,
-                        tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
-                      },
-                    ]
-                  : isNovice
+                {(isNovice
+                  ? isNoWorkspace
                     ? [
                         {
+                          title: '规划周末旅行',
                           text: '帮我写一份详细的周末旅行计划',
                           icon: <Sparkles className="h-3.5 w-3.5" />,
                           tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
                         },
                         {
-                          text: '把我的零散笔记整理成清晰的待办清单',
-                          icon: <FileText className="h-3.5 w-3.5" />,
-                          tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
-                        },
-                        {
+                          title: '推荐快手家常菜',
                           text: '推荐几道简单好吃的快手家常菜谱',
                           icon: <Zap className="h-3.5 w-3.5" />,
                           tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
                         },
                         {
-                          text: '帮我把一段长文字总结成几个核心要点',
+                          title: '润色与写回复',
+                          text: '帮我润色一段礼貌又清晰的微信回复',
                           icon: <MessageCircle className="h-3.5 w-3.5" />,
                           tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+                        },
+                        {
+                          title: '长文提炼要点',
+                          text: '帮我把一段长文字总结成几个核心要点',
+                          icon: <FileText className="h-3.5 w-3.5" />,
+                          tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
                         },
                       ]
                     : [
                         {
+                          title: '查看文件夹内容',
+                          text: '帮我看看这个文件夹里现在有哪些文件',
+                          icon: <FolderOpen className="h-3.5 w-3.5" />,
+                          tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+                        },
+                        {
+                          title: '按主题整理文档',
+                          text: '帮我把文件夹里的文档按主题整理一下',
+                          icon: <FileText className="h-3.5 w-3.5" />,
+                          tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
+                        },
+                        {
+                          title: '总结资料要点',
+                          text: '帮我总结这个文件夹里主要资料的核心内容',
+                          icon: <Sparkles className="h-3.5 w-3.5" />,
+                          tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
+                        },
+                        {
+                          title: '制定整理方案',
+                          text: '帮我检查文件命名并给出整理建议（先不改动）',
+                          icon: <Zap className="h-3.5 w-3.5" />,
+                          tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+                        },
+                      ]
+                  : isScoped
+                    ? [
+                        {
+                          title: '',
+                          text: '帮我看看这个文件夹里现在有哪些文件',
+                          icon: <FolderOpen className="h-3.5 w-3.5" />,
+                          tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+                        },
+                        {
+                          title: '',
+                          text: '帮我把文件夹里的文档按主题整理一下',
+                          icon: <FileText className="h-3.5 w-3.5" />,
+                          tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
+                        },
+                        {
+                          title: '',
+                          text: '帮我写一份详细的周末旅行计划',
+                          icon: <Sparkles className="h-3.5 w-3.5" />,
+                          tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
+                        },
+                        {
+                          title: '',
+                          text: '把我的零散笔记总结成清晰的清单',
+                          icon: <Zap className="h-3.5 w-3.5" />,
+                          tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+                        },
+                      ]
+                    : [
+                        {
+                          title: '',
                           text: '总结当前工作区目录的结构和主要文件',
                           icon: <FolderOpen className="h-3.5 w-3.5" />,
                           tone: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
                         },
                         {
+                          title: '',
                           text: '检查当前目录的 Git 状态与最近提交记录',
                           icon: <Zap className="h-3.5 w-3.5" />,
                           tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
                         },
                         {
+                          title: '',
                           text: '帮我写一个自动整理当前目录文件的脚本',
                           icon: <Sparkles className="h-3.5 w-3.5" />,
                           tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
                         },
                         {
+                          title: '',
                           text: '分析当前项目中的配置文件并给出优化建议',
                           icon: <FileText className="h-3.5 w-3.5" />,
                           tone: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
@@ -3071,7 +3318,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     >
                       {sample.icon}
                     </span>
-                    <span className="min-w-0 flex-1">{sample.text}</span>
+                    <span className="min-w-0 flex-1">
+                      {sample.title ? (
+                        <>
+                          <span className="block font-semibold text-slate-800 group-hover:text-indigo-700 dark:text-slate-100 dark:group-hover:text-indigo-200">
+                            {sample.title}
+                          </span>
+                          <span className="mt-0.5 block text-[11px] text-slate-500 dark:text-slate-400">
+                            {sample.text}
+                          </span>
+                        </>
+                      ) : (
+                        sample.text
+                      )}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -3515,7 +3775,66 @@ export const ChatView: React.FC<ChatViewProps> = ({
         >
           {/* Floating Workspace & Extra Dirs Pill Row (above composer) */}
           <div className="mb-2 flex items-center gap-1.5 overflow-x-auto px-0.5 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {isScoped ? (
+            {isNovice ? (
+              isNoWorkspace ? (
+                <>
+                  <span
+                    className="flex shrink-0 items-center gap-1.5 rounded-full border border-indigo-200/80 bg-indigo-50/70 px-2.5 py-1 text-xs font-medium text-indigo-700 shadow-2xs dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200"
+                    title="纯对话模式：不访问本地或 NAS 文件夹"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>无工作区 · 纯对话</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      if (isScoped) setScopedPickerOpen(true);
+                      else setPickerMode('workspace');
+                    }}
+                    className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-500 shadow-2xs transition hover:border-amber-300 hover:text-amber-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-amber-500/50 dark:hover:text-amber-300"
+                    title="关联一个 NAS 文件夹以便 AI 协助查看和整理"
+                  >
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span>关联文件夹</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      if (isScoped) setScopedPickerOpen(true);
+                      else setPickerMode('workspace');
+                    }}
+                    className="flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-2xs transition hover:border-amber-400/70 sm:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-amber-500/60"
+                    title="点击更换工作文件夹"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                    <span className="max-w-[200px] truncate font-medium sm:max-w-[300px]">
+                      {friendlyWorkspaceName}
+                    </span>
+                    <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
+                  </button>
+                  {activeNovicePreset === 'chat' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingNoWorkspace(true);
+                        setFilesDrawerOpen(false);
+                        if (session) void updateMeta({ no_workspace: true });
+                      }}
+                      className="flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-500 shadow-2xs transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-indigo-500/50 dark:hover:text-indigo-300"
+                      title="解除文件夹关联，切回无工作区纯对话模式"
+                    >
+                      <X className="h-3 w-3 shrink-0" />
+                      <span>取消关联</span>
+                    </button>
+                  )}
+                </>
+              )
+            ) : isScoped ? (
               <button
                 type="button"
                 onClick={() => {
@@ -4000,7 +4319,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }}
               placeholder={
                 isNovice
-                  ? '输入你想说的话，支持拖拽或粘贴图片和文件...'
+                  ? isNoWorkspace
+                    ? '随便聊聊、问问题，或拖入图片和文件让我帮你看...'
+                    : '告诉我你想怎么处理这个文件夹里的资料，支持拖入图片或文件...'
                   : '描述任务或提出问题，输入 / 选择命令，支持粘贴或拖拽图片/文件...'
               }
               className="max-h-40 min-h-[44px] w-full resize-none overflow-hidden bg-transparent px-1.5 py-1.5 text-base text-slate-900 placeholder-slate-400 focus:outline-none sm:text-sm dark:text-white dark:placeholder-slate-500"
@@ -4231,10 +4552,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           <div className="hidden items-center justify-between px-1 pt-1.5 text-[10px] text-slate-400/90 sm:flex dark:text-slate-500">
-            <span>Enter 发送 · Shift+Enter 换行</span>
+            <span>{isNovice ? '按 Enter 发送 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行'}</span>
             <span>
               {isNovice
-                ? 'Chat 适合日常问答 · Work 适合复杂任务'
+                ? isNoWorkspace
+                  ? '纯对话模式 · 不访问 NAS 文件'
+                  : '已关联文件夹 · 可协助查看和整理资料'
                 : 'Ctrl/⌘ + / 查看快捷键'}
             </span>
           </div>
@@ -4295,7 +4618,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Workspace file browser & preview drawer */}
       <WorkspaceFilesDrawer
-        open={filesDrawerOpen}
+        open={filesDrawerOpen && hasWorkspace}
         sessionId={session?.id || null}
         isNovice={isNovice}
         onClose={() => setFilesDrawerOpen(false)}
@@ -4314,11 +4637,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <ScopedWorkspaceModal
         open={scopedPickerOpen}
         mode="switch"
-        currentLabel={workspaceLabel}
+        currentLabel={isNoWorkspace ? undefined : workspaceLabel}
+        allowNoWorkspace={isNovice && activeNovicePreset === 'chat'}
+        onSelectNoWorkspace={async () => {
+          setPendingNoWorkspace(true);
+          setFilesDrawerOpen(false);
+          if (session) {
+            await updateMeta({ no_workspace: true });
+          }
+          setScopedPickerOpen(false);
+        }}
         onClose={() => setScopedPickerOpen(false)}
         onSelectFolder={async (folderName) => {
-          await updateMeta({ workspace_folder: folderName });
+          setPendingNoWorkspace(false);
           setPendingFolder(folderName);
+          await updateMeta({ no_workspace: false, workspace_folder: folderName });
           setScopedPickerOpen(false);
         }}
       />
@@ -4327,14 +4660,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {!isScoped && (
         <DirPickerModal
           open={pickerMode !== null}
-          title={pickerMode === 'workspace' ? '选择主工作区目录 (cwd)' : '添加附加上下文目录 (--add-dir)'}
+          title={
+            pickerMode === 'workspace'
+              ? isNovice
+                ? '选择工作文件夹'
+                : '选择主工作区目录 (cwd)'
+              : '添加附加上下文目录 (--add-dir)'
+          }
           initialPath={workspace}
           onClose={() => setPickerMode(null)}
           onSelect={(chosen) => {
             if (pickerMode === 'workspace') {
-              updateMeta({ workspace: chosen });
+              setPendingNoWorkspace(false);
+              void updateMeta({ no_workspace: false, workspace: chosen });
             } else if (pickerMode === 'extra' && !extraDirs.includes(chosen) && chosen !== workspace) {
-              updateMeta({ extra_dirs: [...extraDirs, chosen] });
+              void updateMeta({ extra_dirs: [...extraDirs, chosen] });
             }
             setPickerMode(null);
           }}

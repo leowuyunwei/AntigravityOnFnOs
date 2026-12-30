@@ -258,6 +258,12 @@ func (s *Server) decorateSessionForUser(user RequestUser, sess *session.Session)
 	if sess == nil {
 		return nil
 	}
+	if sess.NoWorkspace {
+		cp := *sess
+		cp.Workspace = ""
+		cp.WorkspaceLabel = ""
+		return &cp
+	}
 	rootA := s.userWorkspaceRoot(user)
 	if rootA == "" {
 		return sess
@@ -269,13 +275,32 @@ func (s *Server) decorateSessionForUser(user RequestUser, sess *session.Session)
 
 func (s *Server) decorateSummariesForUser(user RequestUser, list []session.Summary) []session.Summary {
 	rootA := s.userWorkspaceRoot(user)
-	if rootA == "" || len(list) == 0 {
+	if len(list) == 0 {
 		return list
+	}
+	hasNoWS := false
+	if rootA == "" {
+		for _, item := range list {
+			if item.NoWorkspace {
+				hasNoWS = true
+				break
+			}
+		}
+		if !hasNoWS {
+			return list
+		}
 	}
 	out := make([]session.Summary, len(list))
 	copy(out, list)
 	for i := range out {
-		out[i].WorkspaceLabel = fsapi.FormatWorkspaceLabel(rootA, out[i].Workspace)
+		if out[i].NoWorkspace {
+			out[i].Workspace = ""
+			out[i].WorkspaceLabel = ""
+			continue
+		}
+		if rootA != "" {
+			out[i].WorkspaceLabel = fsapi.FormatWorkspaceLabel(rootA, out[i].Workspace)
+		}
 	}
 	return out
 }

@@ -21,7 +21,7 @@ import (
 const (
 	acpClientName    = "AntigravityOnFnOs"
 	acpClientTitle   = "Antigravity for fnOS"
-	acpClientVersion = "0.1.50"
+	acpClientVersion = "0.1.51"
 )
 
 type pendingPermission struct {
@@ -81,6 +81,7 @@ type acpTurnContext struct {
 	sessionID       string
 	permissionMode  string
 	allowBypass     bool
+	noWorkspace     bool
 	scopedRoot      string
 	extraDirs       []string
 	res             *ChatResult
@@ -571,6 +572,7 @@ func (w *acpWorker) handlePermissionRequest(id json.RawMessage, params json.RawM
 			RawInput:     req.ToolCall.RawInput,
 			Locations:    locationPaths,
 			Workspace:    w.cwd,
+			NoWorkspace:  turn.noWorkspace,
 			ScopedRoot:   turn.scopedRoot,
 			ExtraDirs:    turn.extraDirs,
 			ExtraBlocked: w.mgr.cfgStore.Get().AutoApproveExtraBlocked,
@@ -1036,7 +1038,11 @@ func normalizeExtraDirs(dirs []string) []string {
 	return out
 }
 
-func acpWorkerSignature(bin, cwd, httpProxy, httpsProxy, noProxy string, extraDirs []string) string {
+func acpWorkerSignature(bin, cwd, httpProxy, httpsProxy, noProxy string, extraDirs []string, noWorkspace bool) string {
+	nw := "0"
+	if noWorkspace {
+		nw = "1"
+	}
 	return strings.Join([]string{
 		bin,
 		cwd,
@@ -1044,6 +1050,7 @@ func acpWorkerSignature(bin, cwd, httpProxy, httpsProxy, noProxy string, extraDi
 		httpsProxy,
 		noProxy,
 		strings.Join(extraDirs, "\x1f"),
+		nw,
 	}, "\x00")
 }
 
@@ -1147,7 +1154,7 @@ func (m *Manager) spawnACPWorker(ctx context.Context, sessionID, bin, cwd, sig s
 func (m *Manager) getOrSpawnACPWorker(ctx context.Context, req ChatRequest, bin, cwd string, pooled bool) (*acpWorker, error) {
 	cfg := m.cfgStore.Get()
 	extraDirs := normalizeExtraDirs(req.ExtraDirs)
-	sig := acpWorkerSignature(bin, cwd, cfg.HTTPProxy, cfg.HTTPSProxy, cfg.NoProxy, extraDirs)
+	sig := acpWorkerSignature(bin, cwd, cfg.HTTPProxy, cfg.HTTPSProxy, cfg.NoProxy, extraDirs, req.NoWorkspace)
 
 	if pooled && req.SessionID != "" {
 		m.acpPool.mu.Lock()
@@ -1515,6 +1522,7 @@ func (m *Manager) runACPTurn(
 		sessionID:      req.SessionID,
 		permissionMode: req.PermissionMode,
 		allowBypass:    cfg.AllowDangerousSkip,
+		noWorkspace:    req.NoWorkspace,
 		scopedRoot:     req.ScopedRoot,
 		extraDirs:      normalizeExtraDirs(req.ExtraDirs),
 		res:            res,

@@ -127,6 +127,21 @@ function formatRelativeTime(iso?: string): string {
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function formatSessionWorkspaceSub(
+  sess: SessionSummary,
+  isNovice: boolean,
+  workspaceScoped: boolean,
+  workspaceRootName?: string
+): string {
+  if (sess.no_workspace) return '纯对话';
+  if (workspaceScoped) return sess.workspace_label || workspaceRootName || '';
+  if (isNovice && sess.workspace) {
+    const parts = sess.workspace.split('/').filter(Boolean);
+    return parts[parts.length - 1] || sess.workspace;
+  }
+  return sess.workspace || '';
+}
+
 const QQPenguinIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
   <svg
     viewBox="0 0 24 24"
@@ -306,12 +321,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }
       }
       if (!q) return true;
+      const subText = formatSessionWorkspaceSub(sess, isNovice, workspaceScoped, workspaceRootName);
       return (
         displayTitle.toLowerCase().includes(q) ||
         rawTitle.toLowerCase().includes(q) ||
-        (workspaceScoped
-          ? (sess.workspace_label || workspaceRootName || '').toLowerCase().includes(q)
-          : (sess.workspace || '').toLowerCase().includes(q))
+        subText.toLowerCase().includes(q) ||
+        (!sess.no_workspace &&
+          (workspaceScoped
+            ? (sess.workspace_label || workspaceRootName || '').toLowerCase().includes(q)
+            : (sess.workspace || '').toLowerCase().includes(q)))
       );
     });
 
@@ -332,7 +350,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (['pinned', 'today', 'week', 'earlier'] as DateGroupKey[])
       .filter((key) => groups[key].length > 0)
       .map((key) => ({ key, label: DATE_GROUP_LABELS[key], items: groups[key] }));
-  }, [sessions, searchQuery, channelFilter, sessionFilter, workspaceScoped, workspaceRootName]);
+  }, [sessions, searchQuery, channelFilter, sessionFilter, isNovice, workspaceScoped, workspaceRootName]);
 
   const renderSidebarBody = (attachSearchRef: boolean) => (
     <aside className="flex h-full w-72 max-w-[82vw] shrink-0 flex-col border-r border-slate-200 bg-white lg:w-64 dark:border-slate-800/90 dark:bg-slate-900/95">
@@ -345,7 +363,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
             Antigravity
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">fnOS 工作台 · v0.1.50</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            {isNovice ? '智能助手 · v0.1.51' : 'fnOS 工作台 · v0.1.51'}
+          </div>
         </div>
         {onToggleCollapse && (
           <button
@@ -470,7 +490,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {onChangeSessionFilter && (
+      {onChangeSessionFilter && (!isNovice || archivedCount > 0 || sessionFilter === 'archived') && (
         <div className="space-y-1.5 px-2.5 pb-1.5">
           <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5 text-[11px] font-medium dark:border-slate-800 dark:bg-slate-950/70">
             <button
@@ -550,9 +570,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={workspaceScoped ? '搜索会话或文件夹...' : '搜索会话或目录...'}
+              placeholder={
+                isNovice
+                  ? '搜索历史对话...'
+                  : workspaceScoped
+                    ? '搜索会话或文件夹...'
+                    : '搜索会话或目录...'
+              }
               aria-label="搜索历史会话"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-12 pl-8 text-xs text-slate-700 placeholder-slate-400 transition focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:placeholder-slate-500 dark:focus:border-indigo-500/60"
+              className={`w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 text-xs text-slate-700 placeholder-slate-400 transition focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:placeholder-slate-500 dark:focus:border-indigo-500/60 ${
+                isNovice ? 'pr-7' : 'pr-12'
+              }`}
             />
             {searchQuery ? (
               <button
@@ -563,11 +591,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <X className="h-3 w-3" />
               </button>
-            ) : (
+            ) : !isNovice ? (
               <kbd className="pointer-events-none absolute right-2 hidden rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[9px] text-slate-400 lg:inline-block dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500">
                 Ctrl K
               </kbd>
-            )}
+            ) : null}
           </div>
 
           {!isNovice && availableChannels.hasAnyBot && (
@@ -713,17 +741,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                       )}
                       <div
-                        title={`${
-                          workspaceScoped
-                            ? sess.workspace_label || workspaceRootName || ''
-                            : sess.workspace
-                        } · ${sess.message_count} 条消息`}
+                        title={`${formatSessionWorkspaceSub(
+                          sess,
+                          isNovice,
+                          workspaceScoped,
+                          workspaceRootName
+                        )} · ${sess.message_count} 条消息`}
                         className="flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500"
                       >
                         <span className="min-w-0 truncate">
-                          {workspaceScoped
-                            ? sess.workspace_label || workspaceRootName || ''
-                            : sess.workspace}
+                          {formatSessionWorkspaceSub(
+                            sess,
+                            isNovice,
+                            workspaceScoped,
+                            workspaceRootName
+                          )}
                         </span>
                         {sess.message_count > 0 && (
                           <span className="shrink-0 tabular-nums">· {sess.message_count}条</span>
@@ -930,9 +962,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div
           className={`grid gap-1.5 ${
-            authDisabled && !onOpenShortcuts
+            authDisabled && (isNovice || !onOpenShortcuts)
               ? 'grid-cols-1'
-              : !authDisabled && onOpenShortcuts
+              : !authDisabled && !isNovice && onOpenShortcuts
                 ? 'grid-cols-[1fr_auto_1fr]'
                 : 'grid-cols-2'
           }`}
@@ -966,7 +998,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </button>
 
-          {onOpenShortcuts && (
+          {!isNovice && onOpenShortcuts && (
             <button
               type="button"
               onClick={onOpenShortcuts}
@@ -1122,7 +1154,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
         </button>
 
-        {onOpenShortcuts && (
+        {!isNovice && onOpenShortcuts && (
           <button
             type="button"
             onClick={onOpenShortcuts}

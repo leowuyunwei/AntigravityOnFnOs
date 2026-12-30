@@ -375,6 +375,7 @@ export interface SessionSummary {
   conversation_id?: string;
   workspace: string;
   workspace_label?: string;
+  no_workspace?: boolean;
   extra_dirs?: string[];
   model?: string;
   effort?: string;
@@ -394,6 +395,7 @@ export interface SessionSearchHit {
   channel?: string;
   workspace?: string;
   workspace_label?: string;
+  no_workspace?: boolean;
   archived?: boolean;
   pinned?: boolean;
   message_id?: string;
@@ -427,6 +429,7 @@ export interface ChatSession {
   conversation_id?: string;
   workspace: string;
   workspace_label?: string;
+  no_workspace?: boolean;
   extra_dirs?: string[];
   model?: string;
   effort?: string;

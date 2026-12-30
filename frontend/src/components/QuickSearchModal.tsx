@@ -136,7 +136,11 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
         title: h.title || '新对话',
         subtitle:
           h.snippet ||
-          (workspaceScoped ? h.workspace_label || '' : h.workspace || ''),
+          (h.no_workspace
+            ? '纯对话（无工作区）'
+            : workspaceScoped
+              ? h.workspace_label || ''
+              : h.workspace || ''),
         badge: formatRoleBadge(h.match_role),
         archived: h.archived,
       }));
@@ -147,7 +151,11 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
       key: `recent-${s.id}`,
       sessionId: s.id,
       title: s.title || '新对话',
-      subtitle: workspaceScoped ? s.workspace_label || '' : s.workspace || '',
+      subtitle: s.no_workspace
+        ? '纯对话（无工作区）'
+        : workspaceScoped
+          ? s.workspace_label || ''
+          : s.workspace || '',
       archived: s.archived,
     }));
 

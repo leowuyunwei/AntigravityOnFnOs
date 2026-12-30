@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ type ChatRequest struct {
 	Prompt         string
 	ConversationID string
 	Workspace      string
+	NoWorkspace    bool
 	ScopedRoot     string
 	ExtraDirs      []string
 	Model          string
@@ -66,6 +68,12 @@ type ChatResult struct {
 	Message        session.Message
 }
 
+func (m *Manager) ensureNoWorkspaceDir() string {
+	dir := filepath.Join(m.cfgStore.Paths().DataDir, "chat_sandbox")
+	_ = os.MkdirAll(dir, 0o750)
+	return dir
+}
+
 // RunChat executes a turn via the official `agy acp` JSON-RPC 2.0 server.
 func (m *Manager) RunChat(ctx context.Context, req ChatRequest, emit func(ChatEvent)) (*ChatResult, error) {
 	bin := m.ResolveBinary()
@@ -74,12 +82,17 @@ func (m *Manager) RunChat(ctx context.Context, req ChatRequest, emit func(ChatEv
 	}
 
 	cfg := m.cfgStore.Get()
-	cwd := req.Workspace
-	if cwd == "" {
-		cwd = cfg.DefaultWorkspace
-	}
-	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
-		cwd = m.cfgStore.Paths().HomeDir
+	var cwd string
+	if req.NoWorkspace {
+		cwd = m.ensureNoWorkspaceDir()
+	} else {
+		cwd = req.Workspace
+		if cwd == "" {
+			cwd = cfg.DefaultWorkspace
+		}
+		if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
+			cwd = m.cfgStore.Paths().HomeDir
+		}
 	}
 
 	idleTimeout := time.Duration(cfg.PersistentIdleMinutes) * time.Minute

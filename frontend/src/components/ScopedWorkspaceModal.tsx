@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Folder, FolderPlus, FolderOpen, X, Loader2, Check, Search } from 'lucide-react';
+import { Folder, FolderPlus, FolderOpen, X, Loader2, Check, Search, MessageCircle } from 'lucide-react';
 import { api } from '../api/client';
 import type { ScopedFolder } from '../types';
 
@@ -7,6 +7,8 @@ export interface ScopedWorkspaceModalProps {
   open: boolean;
   mode: 'create' | 'switch';
   currentLabel?: string;
+  allowNoWorkspace?: boolean;
+  onSelectNoWorkspace?: () => void | Promise<void>;
   onSelectFolder: (folderName: string, label: string) => void | Promise<void>;
   onClose: () => void;
 }
@@ -30,6 +32,8 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
   open,
   mode,
   currentLabel,
+  allowNoWorkspace = false,
+  onSelectNoWorkspace,
   onSelectFolder,
   onClose,
 }) => {
@@ -223,6 +227,40 @@ export const ScopedWorkspaceModal: React.FC<ScopedWorkspaceModalProps> = ({
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-600 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
               {error}
             </div>
+          )}
+
+          {/* Optional: No-workspace pure chat mode */}
+          {allowNoWorkspace && onSelectNoWorkspace && (
+            <button
+              type="button"
+              disabled={creating || selecting !== null}
+              onClick={async () => {
+                if (creating || selecting !== null) return;
+                setSelecting('__none__');
+                setError('');
+                try {
+                  await onSelectNoWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : '切换失败，请重试');
+                } finally {
+                  setSelecting(null);
+                }
+              }}
+              className="flex w-full items-center justify-between gap-3 rounded-xl border border-indigo-200/90 bg-indigo-50/50 px-3.5 py-3 text-left text-indigo-900 transition duration-150 hover:-translate-y-0.5 hover:border-indigo-400 hover:bg-indigo-50 hover:shadow-xs dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-100 dark:hover:border-indigo-400/60"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <MessageCircle className="h-5 w-5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium">暂不关联文件夹（纯对话）</div>
+                  <div className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                    只聊天、问答或发图，不访问 NAS 文件夹
+                  </div>
+                </div>
+              </div>
+              {selecting === '__none__' && (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-500" />
+              )}
+            </button>
           )}
 
           {/* Option: root of Folder A */}

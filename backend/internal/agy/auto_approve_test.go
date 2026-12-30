@@ -249,3 +249,119 @@ func TestEvaluateSafeAutoApproveFilesAndScopedRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluateSafeAutoApproveNoWorkspace(t *testing.T) {
+	tmpRoot := t.TempDir()
+	dataDir := filepath.Join(tmpRoot, "appdata")
+	uploadDir := filepath.Join(dataDir, "uploads", "sess-nw")
+	_ = os.MkdirAll(uploadDir, 0o755)
+	_ = os.WriteFile(filepath.Join(uploadDir, "pic.png"), []byte("png"), 0o644)
+
+	cases := []struct {
+		name      string
+		in        safeApproveInput
+		wantAllow bool
+	}{
+		{
+			name: "execute blocked in no-workspace mode",
+			in: safeApproveInput{
+				Kind:        "execute",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+				RawInput:    json.RawMessage(`{"command":"ls -la"}`),
+			},
+			wantAllow: false,
+		},
+		{
+			name: "write /tmp blocked in no-workspace mode",
+			in: safeApproveInput{
+				Kind:        "write",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+				Locations:   []string{"/tmp/a.txt"},
+			},
+			wantAllow: false,
+		},
+		{
+			name: "edit blocked in no-workspace mode",
+			in: safeApproveInput{
+				Kind:        "edit",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+				Locations:   []string{filepath.Join(tmpRoot, "note.md")},
+			},
+			wantAllow: false,
+		},
+		{
+			name: "delete blocked in no-workspace mode",
+			in: safeApproveInput{
+				Kind:        "delete",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+				Locations:   []string{filepath.Join(tmpRoot, "note.md")},
+			},
+			wantAllow: false,
+		},
+		{
+			name: "read NAS path outside upload extraDir blocked",
+			in: safeApproveInput{
+				Kind:        "read",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+				ExtraDirs:   []string{uploadDir},
+				Locations:   []string{"/vol1/family/doc.txt"},
+			},
+			wantAllow: false,
+		},
+		{
+			name: "read without explicit path blocked",
+			in: safeApproveInput{
+				Kind:        "read",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+			},
+			wantAllow: false,
+		},
+		{
+			name: "read uploaded attachment inside extraDir allowed",
+			in: safeApproveInput{
+				Kind:        "read",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+				ExtraDirs:   []string{uploadDir},
+				Locations:   []string{filepath.Join(uploadDir, "pic.png")},
+			},
+			wantAllow: true,
+		},
+		{
+			name: "read app config blocked even if inside extraDir",
+			in: safeApproveInput{
+				Kind:        "read",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+				ExtraDirs:   []string{dataDir},
+				Locations:   []string{filepath.Join(dataDir, "config.json")},
+			},
+			wantAllow: false,
+		},
+		{
+			name: "fetch without local path allowed",
+			in: safeApproveInput{
+				Kind:        "fetch",
+				NoWorkspace: true,
+				DataDir:     dataDir,
+			},
+			wantAllow: true,
+		},
+	}
+
+	for _, tc := range cases {
+		dec := evaluateSafeAutoApprove(tc.in)
+		if dec.Allowed != tc.wantAllow {
+			t.Errorf("%s: got Allowed=%v (reason=%q), want %v", tc.name, dec.Allowed, dec.Reason, tc.wantAllow)
+		}
+		if !dec.Allowed && dec.Reason == "" {
+			t.Errorf("%s: expected non-empty reason when blocked", tc.name)
+		}
+	}
+}

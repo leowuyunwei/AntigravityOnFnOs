@@ -22,6 +22,9 @@ func (s *Server) resolveSessionWorkspace(r *http.Request) (workspace, rootA, dis
 		}
 		return "", "", "", false, false, http.StatusInternalServerError, err.Error()
 	}
+	if sess.NoWorkspace {
+		return "", "", "", false, false, http.StatusBadRequest, "当前会话处于无工作区纯对话模式，未关联文件夹"
+	}
 
 	rootA = s.userWorkspaceRoot(user)
 	strictScoped = user.FromGateway && !user.IsAdmin && rootA != ""

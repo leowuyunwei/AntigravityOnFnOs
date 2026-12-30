@@ -60,6 +60,7 @@ type Session struct {
 	ConversationID string    `json:"conversation_id,omitempty"`
 	Workspace      string    `json:"workspace"`
 	WorkspaceLabel string    `json:"workspace_label,omitempty"`
+	NoWorkspace    bool      `json:"no_workspace,omitempty"`
 	ExtraDirs      []string  `json:"extra_dirs,omitempty"`
 	Model          string    `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
@@ -82,6 +83,7 @@ type Summary struct {
 	ConversationID string     `json:"conversation_id,omitempty"`
 	Workspace      string     `json:"workspace"`
 	WorkspaceLabel string     `json:"workspace_label,omitempty"`
+	NoWorkspace    bool       `json:"no_workspace,omitempty"`
 	ExtraDirs      []string   `json:"extra_dirs,omitempty"`
 	Model          string     `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
@@ -102,6 +104,7 @@ type SearchHit struct {
 	Channel        string    `json:"channel,omitempty"`
 	Workspace      string    `json:"workspace,omitempty"`
 	WorkspaceLabel string    `json:"workspace_label,omitempty"`
+	NoWorkspace    bool      `json:"no_workspace,omitempty"`
 	Archived       bool      `json:"archived,omitempty"`
 	Pinned         bool      `json:"pinned,omitempty"`
 	MessageID      string    `json:"message_id,omitempty"`
@@ -153,6 +156,7 @@ func (s *Store) ListFiltered(include func(*Session) bool) []Summary {
 			OwnerUsername:  sess.OwnerUsername,
 			ConversationID: sess.ConversationID,
 			Workspace:      sess.Workspace,
+			NoWorkspace:    sess.NoWorkspace,
 			ExtraDirs:      append([]string(nil), sess.ExtraDirs...),
 			Model:          sess.Model,
 			Effort:         sess.Effort,
@@ -189,6 +193,10 @@ func (s *Store) Create(title, workspace string, extraDirs []string, model, effor
 }
 
 func (s *Store) CreateWithOwner(ownerID, ownerUsername, title, workspace string, extraDirs []string, model, effort, permMode string) (*Session, error) {
+	return s.CreateWithOwnerAndMode(ownerID, ownerUsername, title, workspace, false, extraDirs, model, effort, permMode)
+}
+
+func (s *Store) CreateWithOwnerAndMode(ownerID, ownerUsername, title, workspace string, noWorkspace bool, extraDirs []string, model, effort, permMode string) (*Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -196,12 +204,17 @@ func (s *Store) CreateWithOwner(ownerID, ownerUsername, title, workspace string,
 	if title == "" {
 		title = "新对话"
 	}
+	if noWorkspace {
+		workspace = ""
+		extraDirs = nil
+	}
 	sess := &Session{
 		ID:             newID(),
 		Title:          title,
 		OwnerID:        ownerID,
 		OwnerUsername:  ownerUsername,
 		Workspace:      workspace,
+		NoWorkspace:    noWorkspace,
 		ExtraDirs:      append([]string(nil), extraDirs...),
 		Model:          model,
 		Effort:         effort,
@@ -355,7 +368,7 @@ func (s *Store) Search(query string, include func(*Session) bool, includeHiddenP
 			}
 		}
 
-		if !matched && sess.Workspace != "" && strings.Contains(strings.ToLower(sess.Workspace), lq) {
+		if !matched && !sess.NoWorkspace && sess.Workspace != "" && strings.Contains(strings.ToLower(sess.Workspace), lq) {
 			matched = true
 			matchRole = "workspace"
 			snippet = sess.Workspace
@@ -366,11 +379,12 @@ func (s *Store) Search(query string, include func(*Session) bool, includeHiddenP
 		}
 
 		hits = append(hits, SearchHit{
-			SessionID: sess.ID,
-			Title:     sess.Title,
-			Channel:   sess.Channel,
-			Workspace: sess.Workspace,
-			Archived:  sess.Archived,
+			SessionID:   sess.ID,
+			Title:       sess.Title,
+			Channel:     sess.Channel,
+			Workspace:   sess.Workspace,
+			NoWorkspace: sess.NoWorkspace,
+			Archived:    sess.Archived,
 			Pinned:    sess.Pinned,
 			MessageID: msgID,
 			MatchRole: matchRole,

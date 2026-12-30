@@ -14,9 +14,10 @@ type safeApproveInput struct {
 	Title      string
 	Kind       string
 	RawInput   json.RawMessage
-	Locations  []string
-	Workspace  string
-	ScopedRoot string
+	Locations    []string
+	Workspace    string
+	NoWorkspace  bool
+	ScopedRoot   string
 	ExtraDirs    []string
 	ExtraBlocked []string
 	DataDir      string
@@ -158,6 +159,48 @@ func evaluateSafeAutoApprove(in safeApproveInput) safeApproveDecision {
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	cmdStr := extractCommandFromRawInput(rawMap, kind, in.Title)
 	paths := extractPathsFromRequest(rawMap, in.Locations)
+
+	if in.NoWorkspace {
+		if cmdStr != "" || kind == "execute" {
+			return safeApproveDecision{
+				Allowed: false,
+				Reason:  "当前为无工作区纯对话模式，禁止自动执行本地命令；如需操作文件请切换到 Work 工作模式",
+			}
+		}
+		if kind == "edit" || kind == "write" || kind == "delete" || kind == "move" {
+			return safeApproveDecision{
+				Allowed: false,
+				Reason:  "当前为无工作区纯对话模式，禁止自动修改或删除本地文件；如需处理文件请切换到 Work 工作模式",
+			}
+		}
+		if len(paths) > 0 {
+			for _, p := range paths {
+				clean, isAbs := normalizeAbsPath(p, in.Workspace)
+				if !isAbs || isAppConfigPath(clean, in.DataDir) || len(in.ExtraDirs) == 0 || !isWithinAny(clean, in.ExtraDirs) {
+					return safeApproveDecision{
+						Allowed: false,
+						Reason:  "当前为无工作区纯对话模式，仅允许读取本轮上传的附件；如需访问 NAS 文件夹请切换到 Work 工作模式",
+					}
+				}
+			}
+			return safeApproveDecision{Allowed: true}
+		}
+		if kind == "read" {
+			return safeApproveDecision{
+				Allowed: false,
+				Reason:  "当前为无工作区纯对话模式，不允许访问本地目录",
+			}
+		}
+		switch kind {
+		case "search", "fetch", "think":
+			return safeApproveDecision{Allowed: true}
+		default:
+			return safeApproveDecision{
+				Allowed: false,
+				Reason:  "当前为无工作区纯对话模式，该操作需你手动确认",
+			}
+		}
+	}
 
 	if cmdStr != "" || kind == "execute" {
 		if cmdStr == "" {

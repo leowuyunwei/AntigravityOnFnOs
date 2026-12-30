@@ -356,17 +356,30 @@ export default function App() {
   };
 
   const createSessionNow = useCallback(
-    async (opts?: { workspaceFolder?: string; novicePreset?: NovicePresetId }): Promise<ChatSession | null> => {
+    async (opts?: {
+      workspaceFolder?: string;
+      novicePreset?: NovicePresetId;
+      noWorkspace?: boolean;
+    }): Promise<ChatSession | null> => {
       const seq = ++selectSeqRef.current;
       const isNovice = settings?.user_mode === 'novice';
+      const effectivePreset = opts?.novicePreset ?? 'chat';
       const noviceTarget = isNovice
-        ? resolveNovicePresets(models)[opts?.novicePreset ?? 'chat']
+        ? resolveNovicePresets(models)[effectivePreset]
         : null;
+      const effectiveNoWorkspace =
+        opts?.noWorkspace ??
+        (isNovice && effectivePreset === 'chat' && opts?.workspaceFolder === undefined);
       try {
         const created = await api.createSession({
-          ...(settings?.workspace_scoped
-            ? { workspace_folder: opts?.workspaceFolder ?? '' }
-            : { workspace: settings?.default_workspace }),
+          ...(effectiveNoWorkspace
+            ? { no_workspace: true }
+            : {
+                ...(settings?.workspace_scoped
+                  ? { workspace_folder: opts?.workspaceFolder ?? '' }
+                  : { workspace: settings?.default_workspace }),
+                no_workspace: false,
+              }),
           ...(isNovice && noviceTarget
             ? {
                 model: noviceTarget.model,
@@ -398,13 +411,17 @@ export default function App() {
   );
 
   const handleNewSession = useCallback(() => {
+    if (settings?.user_mode === 'novice') {
+      void createSessionNow({ novicePreset: 'chat', noWorkspace: true });
+      return;
+    }
     if (settings?.workspace_scoped) {
       setMobileMenuOpen(false);
       setScopedCreateOpen(true);
       return;
     }
     void createSessionNow();
-  }, [settings?.workspace_scoped, createSessionNow]);
+  }, [settings?.user_mode, settings?.workspace_scoped, createSessionNow]);
 
   // Global desktop shortcuts: Ctrl/Cmd+Shift+N (new chat), Ctrl/Cmd+K (search sessions)
   useEffect(() => {
