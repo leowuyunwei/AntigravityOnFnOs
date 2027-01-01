@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  GraduationCap,
   Keyboard,
   Loader2,
   MessageSquare,
@@ -20,6 +21,7 @@ export interface QuickSearchModalProps {
   workspaceScoped?: boolean;
   onSelectSession: (sessionId: string, messageId?: string) => void;
   onNewSession: () => void;
+  onStartStudy?: () => void;
   onGoToTerminal: () => void;
   onGoToSettings: () => void;
   onOpenShortcuts: () => void;
@@ -68,6 +70,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
   workspaceScoped = false,
   onSelectSession,
   onNewSession,
+  onStartStudy,
   onGoToTerminal,
   onGoToSettings,
   onOpenShortcuts,
@@ -171,6 +174,21 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
           onNewSession();
         },
       },
+      ...(onStartStudy
+        ? [
+            {
+              kind: 'action' as const,
+              key: 'act-study',
+              label: '进入学习模式',
+              desc: '按课程建立文件夹、放入教材并开始探索或考前复习',
+              icon: <GraduationCap className="h-4 w-4 text-emerald-500" />,
+              onRun: () => {
+                onClose();
+                onStartStudy();
+              },
+            },
+          ]
+        : []),
       ...(isAdmin
         ? [
             {

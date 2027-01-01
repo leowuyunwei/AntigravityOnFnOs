@@ -3,6 +3,7 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type PermissionMode = 'default' | 'accept-edits' | 'auto-safe' | 'plan' | 'bypass';
 export type UserMode = 'expert' | 'novice';
+export type StudyMode = 'explore' | 'review';
 
 export interface CurrentUser {
   id: string;
@@ -64,6 +65,14 @@ export interface ScopedFoldersResponse {
   scoped: boolean;
   root_name?: string;
   folders: ScopedFolder[];
+}
+
+export interface CourseFolderResult {
+  course_name: string;
+  workspace: string;
+  workspace_folder: string;
+  workspace_label: string;
+  created: boolean;
 }
 
 export interface WorkspaceFileEntry {
@@ -380,6 +389,8 @@ export interface SessionSummary {
   model?: string;
   effort?: string;
   permission_mode?: string;
+  study_mode?: StudyMode;
+  study_course?: string;
   pinned?: boolean;
   archived?: boolean;
   archived_at?: string;
@@ -434,6 +445,10 @@ export interface ChatSession {
   model?: string;
   effort?: string;
   permission_mode?: string;
+  study_mode?: StudyMode;
+  study_course?: string;
+  study_exam_date?: string;
+  study_exam_scope?: string;
   pinned?: boolean;
   archived?: boolean;
   archived_at?: string;

@@ -18,6 +18,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Upload,
   X,
 } from 'lucide-react';
 import { api, sessionFileDownloadUrl } from '../api/client';
@@ -64,6 +65,8 @@ export const WorkspaceFilesDrawer: React.FC<WorkspaceFilesDrawerProps> = ({
   const [creatingDir, setCreatingDir] = useState(false);
   const [newDirName, setNewDirName] = useState('');
   const [mkdirBusy, setMkdirBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [preview, setPreview] = useState<WorkspaceFilePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -212,6 +215,23 @@ export const WorkspaceFilesDrawer: React.FC<WorkspaceFilesDrawerProps> = ({
     }
   };
 
+  const handleUploadFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0 || uploading) return;
+    setUploading(true);
+    setError('');
+    try {
+      for (const f of files) {
+        await api.uploadSessionFile(sessionId, f, currentRel);
+      }
+      await loadDir(currentRel, showHidden);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上传文件失败');
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-xs dark:bg-black/60"
@@ -252,6 +272,26 @@ export const WorkspaceFilesDrawer: React.FC<WorkspaceFilesDrawerProps> = ({
                 {showHidden ? <Eye className="h-4 w-4 text-indigo-500" /> : <EyeOff className="h-4 w-4" />}
               </button>
             )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) void handleUploadFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              title="上传文件或电子教材到当前目录 (≤100MB)"
+              aria-label="上传文件到当前目录"
+              className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-emerald-600 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-emerald-300"
+            >
+              {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            </button>
             <button
               type="button"
               onClick={() => setCreatingDir((v) => !v)}

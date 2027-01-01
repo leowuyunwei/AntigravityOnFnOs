@@ -21,7 +21,7 @@ import (
 const (
 	acpClientName    = "AntigravityOnFnOs"
 	acpClientTitle   = "Antigravity for fnOS"
-	acpClientVersion = "0.1.51"
+	acpClientVersion = "0.1.52"
 )
 
 type pendingPermission struct {

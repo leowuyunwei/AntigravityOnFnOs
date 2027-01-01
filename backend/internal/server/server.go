@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -140,6 +141,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/fs/browse", s.requireAuth(s.handleFSBrowse))
 	s.mux.HandleFunc("GET /api/workspace/folders", s.requireAuth(s.handleListWorkspaceFolders))
 	s.mux.HandleFunc("POST /api/workspace/folders", s.requireAuth(s.handleCreateWorkspaceFolder))
+	s.mux.HandleFunc("POST /api/workspace/course-folder", s.requireAuth(s.handleCreateCourseFolder))
 
 	s.mux.HandleFunc("POST /api/uploads", s.requireAuth(s.handleUploadFile))
 	s.mux.HandleFunc("GET /api/uploads/{sessionId}/{filename}", s.requireAuth(s.handleServeUpload))
@@ -161,6 +163,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/files/preview", s.requireAuth(s.handlePreviewSessionFile))
 	s.mux.HandleFunc("GET /api/sessions/{id}/files/download", s.requireAuth(s.handleDownloadSessionFile))
 	s.mux.HandleFunc("POST /api/sessions/{id}/files/mkdir", s.requireAuth(s.handleMkdirSessionFile))
+	s.mux.HandleFunc("POST /api/sessions/{id}/files/upload", s.requireAuth(s.handleUploadSessionFile))
 
 	// WebSocket terminal (validates either single-use ticket or session cookie)
 	s.mux.HandleFunc("GET /api/terminal/ws", s.handleTerminalWS)
@@ -782,6 +785,106 @@ func normalizePermissionMode(raw string, allowBypass bool) (string, bool) {
 
 const noWorkspaceContextPrefix = "<chat_mode_context>\n当前会话处于「无工作区纯对话模式」，未关联任何本地或 NAS 文件夹。请直接以自然对话方式回答问题，不要扫描、列出、读取或修改本地磁盘或 NAS 文件（用户本条消息明确附带的上传附件除外）。如果用户希望查看、整理或修改 NAS 中的文件，请友好提示他们切换到「Work 工作」模式或点击「关联文件夹」。\n</chat_mode_context>\n\n"
 
+func normalizeStudyMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", true
+	case "explore":
+		return "explore", true
+	case "review":
+		return "review", true
+	default:
+		return "", false
+	}
+}
+
+func listStudyMaterialNames(workspace string, maxItems int) []string {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return nil
+	}
+	if maxItems <= 0 {
+		maxItems = 30
+	}
+	entries, err := os.ReadDir(ws)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, de := range entries {
+		name := de.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		if de.IsDir() {
+			names = append(names, name+"/")
+		} else {
+			names = append(names, name)
+		}
+		if len(names) >= maxItems {
+			break
+		}
+	}
+	return names
+}
+
+func buildStudyModeContextPrefix(sess *session.Session, materials []string) string {
+	if sess == nil || sess.StudyMode == "" {
+		return ""
+	}
+	course := strings.TrimSpace(sess.StudyCourse)
+	if course == "" {
+		if sess.Workspace != "" {
+			course = filepath.Base(filepath.Clean(sess.Workspace))
+		} else {
+			course = "当前课程"
+		}
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("<study_mode_context mode=\"%s\">\n", sess.StudyMode))
+	sb.WriteString(fmt.Sprintf("当前会话处于「学习模式」，课程：《%s》。\n", course))
+	if len(materials) > 0 {
+		sb.WriteString("课程文件夹内当前可见的电子教材/资料：\n")
+		for _, m := range materials {
+			sb.WriteString("- " + m + "\n")
+		}
+	} else {
+		sb.WriteString("课程文件夹内暂时还没有检测到电子教材文件。如需结合教材解答或出题，请先提示用户把电子教材放入该课程文件夹或直接上传。\n")
+	}
+
+	if sess.StudyMode == "explore" {
+		sb.WriteString("\n当前子模式：自由探索模式\n")
+		sb.WriteString("要求：\n")
+		sb.WriteString("1. 结合课程文件夹中的电子教材内容解答用户的各种问题，尽可能指出对应的文件名、章节或页码/小节位置。\n")
+		sb.WriteString("2. 如果某内容在当前教材里没有覆盖，请明确说明“当前教材中未提及”，再基于通用知识补充。\n")
+		sb.WriteString("3. 解释清晰有条理，鼓励追问，语气平和、踏实。\n")
+	} else if sess.StudyMode == "review" {
+		sb.WriteString("\n当前子模式：考试复习模式\n")
+		if d := strings.TrimSpace(sess.StudyExamDate); d != "" {
+			sb.WriteString(fmt.Sprintf("考试时间：%s\n", d))
+		} else {
+			sb.WriteString("考试时间：尚未提供\n")
+		}
+		if sc := strings.TrimSpace(sess.StudyExamScope); sc != "" {
+			sb.WriteString(fmt.Sprintf("考试范围：%s\n", sc))
+		} else {
+			sb.WriteString("考试范围：尚未提供\n")
+		}
+		sb.WriteString("\n工作流程：\n")
+		sb.WriteString("1. 信息收集：如果考试时间或考试范围尚未提供，先简要引导用户补充，不要直接开考。\n")
+		sb.WriteString("2. 复习规划：结合当前时间、考试时间、考试范围以及课程文件夹中的教材内容，给出清晰可执行的分阶段/分天复习计划，并说明优先重点。\n")
+		sb.WriteString("3. 问答复习：按规划依次用问答方式带领用户复习，每次只提 1 个针对性问题并标注当前进度（如「第 1 阶段 · 第 2 题」），等待用户作答后再继续。\n")
+		sb.WriteString("4. 反馈规则（必须严格遵守）：\n")
+		sb.WriteString("   - 直接、客观、实事求是：答对了就明确说“对了”并简述关键点；答错了或漏了关键条件就明确说“不对，这里……”并指出具体错在哪里及教材依据/正确解法。\n")
+		sb.WriteString("   - 禁止硬夸、捧杀或敷衍鼓励（例如不要说“你太棒了！”“已经很厉害了！”“没关系你已经很努力了！”）。\n")
+		sb.WriteString("   - 语气平和克制、就事论事，不要指责、讽刺或使用过强的情绪词。\n")
+		sb.WriteString("   - 每完成一个小阶段，简短小结已掌握点和薄弱点，必要时回炉巩固。\n")
+	}
+	sb.WriteString("</study_mode_context>\n\n")
+	return sb.String()
+}
+
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title           string   `json:"title"`
@@ -792,14 +895,27 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		Model           string   `json:"model"`
 		Effort          string   `json:"effort"`
 		PermissionMode  string   `json:"permission_mode"`
+		StudyMode       string   `json:"study_mode"`
+		StudyCourse     string   `json:"study_course"`
+		StudyExamDate   string   `json:"study_exam_date"`
+		StudyExamScope  string   `json:"study_exam_scope"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	studyMode, ok := normalizeStudyMode(body.StudyMode)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "学习模式仅支持 explore 或 review")
+		return
+	}
 
 	cfg := s.cfgStore.Get()
 	user := s.currentUser(r)
 	rootA := s.userWorkspaceRoot(user)
 	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
 	noWorkspace := body.NoWorkspace != nil && *body.NoWorkspace
+	if studyMode != "" {
+		noWorkspace = false
+	}
 
 	if noWorkspace {
 		body.Workspace = ""
@@ -865,6 +981,20 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if studyMode != "" || strings.TrimSpace(body.StudyCourse) != "" || strings.TrimSpace(body.StudyExamDate) != "" || strings.TrimSpace(body.StudyExamScope) != "" {
+		if updated, uErr := s.sessStore.Update(sess.ID, func(cur *session.Session) {
+			cur.StudyMode = studyMode
+			cur.StudyCourse = strings.TrimSpace(body.StudyCourse)
+			cur.StudyExamDate = strings.TrimSpace(body.StudyExamDate)
+			cur.StudyExamScope = strings.TrimSpace(body.StudyExamScope)
+		}); uErr == nil {
+			sess = updated
+		}
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusCreated, s.decorateSessionForUser(user, sess))
 }
 
@@ -905,6 +1035,10 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		Model           *string   `json:"model"`
 		Effort          *string   `json:"effort"`
 		PermissionMode  *string   `json:"permission_mode"`
+		StudyMode       *string   `json:"study_mode"`
+		StudyCourse     *string   `json:"study_course"`
+		StudyExamDate   *string   `json:"study_exam_date"`
+		StudyExamScope  *string   `json:"study_exam_scope"`
 		Pinned          *bool     `json:"pinned"`
 		Archived        *bool     `json:"archived"`
 	}
@@ -913,12 +1047,26 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var normalizedStudyMode *string
+	if body.StudyMode != nil {
+		m, ok := normalizeStudyMode(*body.StudyMode)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "学习模式仅支持 explore 或 review")
+			return
+		}
+		normalizedStudyMode = &m
+	}
+
 	rootA := s.userWorkspaceRoot(user)
 	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
 	targetNoWorkspace := existingSess.NoWorkspace
 	var resolvedWS *string
 
-	if body.NoWorkspace != nil && *body.NoWorkspace {
+	if normalizedStudyMode != nil && *normalizedStudyMode != "" {
+		targetNoWorkspace = false
+	}
+
+	if body.NoWorkspace != nil && *body.NoWorkspace && (normalizedStudyMode == nil || *normalizedStudyMode == "") {
 		targetNoWorkspace = true
 		empty := ""
 		resolvedWS = &empty
@@ -946,9 +1094,9 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 				targetNoWorkspace = false
 			}
 		}
-		if body.NoWorkspace != nil && !*body.NoWorkspace {
+		if (body.NoWorkspace != nil && !*body.NoWorkspace) || (normalizedStudyMode != nil && *normalizedStudyMode != "" && existingSess.NoWorkspace) {
 			targetNoWorkspace = false
-			if resolvedWS == nil {
+			if resolvedWS == nil && existingSess.Workspace == "" {
 				defWS := s.cfgStore.Get().DefaultWorkspace
 				if rootA != "" {
 					defWS = rootA
@@ -969,6 +1117,10 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 
 	noWorkspaceChanged := targetNoWorkspace != existingSess.NoWorkspace
 	workspaceChanged := !targetNoWorkspace && resolvedWS != nil && *resolvedWS != existingSess.Workspace
+	studyChanged := (normalizedStudyMode != nil && *normalizedStudyMode != existingSess.StudyMode) ||
+		(body.StudyCourse != nil && strings.TrimSpace(*body.StudyCourse) != existingSess.StudyCourse) ||
+		(body.StudyExamDate != nil && strings.TrimSpace(*body.StudyExamDate) != existingSess.StudyExamDate) ||
+		(body.StudyExamScope != nil && strings.TrimSpace(*body.StudyExamScope) != existingSess.StudyExamScope)
 
 	onlyArchiveMeta := (body.Archived != nil || body.Pinned != nil) &&
 		body.Title == nil &&
@@ -977,7 +1129,11 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		body.ExtraDirs == nil &&
 		body.Model == nil &&
 		body.Effort == nil &&
-		body.PermissionMode == nil
+		body.PermissionMode == nil &&
+		body.StudyMode == nil &&
+		body.StudyCourse == nil &&
+		body.StudyExamDate == nil &&
+		body.StudyExamScope == nil
 
 	updateFn := func(sess *session.Session) {
 		if body.Title != nil && strings.TrimSpace(*body.Title) != "" {
@@ -995,7 +1151,19 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 				sess.ExtraDirs = append([]string(nil), (*body.ExtraDirs)...)
 			}
 		}
-		if noWorkspaceChanged {
+		if normalizedStudyMode != nil {
+			sess.StudyMode = *normalizedStudyMode
+		}
+		if body.StudyCourse != nil {
+			sess.StudyCourse = strings.TrimSpace(*body.StudyCourse)
+		}
+		if body.StudyExamDate != nil {
+			sess.StudyExamDate = strings.TrimSpace(*body.StudyExamDate)
+		}
+		if body.StudyExamScope != nil {
+			sess.StudyExamScope = strings.TrimSpace(*body.StudyExamScope)
+		}
+		if noWorkspaceChanged || studyChanged {
 			sess.ConversationID = ""
 		}
 		if body.Model != nil {
@@ -1043,7 +1211,7 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if (body.Archived != nil && *body.Archived) || noWorkspaceChanged || workspaceChanged {
+	if (body.Archived != nil && *body.Archived) || noWorkspaceChanged || workspaceChanged || studyChanged {
 		if body.Archived != nil && *body.Archived {
 			s.runMgr.Cancel(id)
 		}
@@ -1438,6 +1606,9 @@ func (s *Server) handleSessionChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if sess.NoWorkspace && sess.ConversationID == "" {
 		effectivePrompt = noWorkspaceContextPrefix + effectivePrompt
+	} else if sess.StudyMode != "" && !sess.NoWorkspace && sess.ConversationID == "" {
+		materials := listStudyMaterialNames(sess.Workspace, 30)
+		effectivePrompt = buildStudyModeContextPrefix(sess, materials) + effectivePrompt
 	}
 	var effectiveExtraDirs []string
 	if !sess.NoWorkspace {

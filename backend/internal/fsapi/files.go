@@ -321,3 +321,108 @@ func CreateWorkspaceSubdir(workspaceDir, parentRel, rawName string) (WorkspaceFi
 		ModTime: modTime,
 	}, nil
 }
+
+// SanitizeWorkspaceFilename cleans a user-uploaded filename while preserving Unicode/Chinese characters.
+func SanitizeWorkspaceFilename(raw string) (string, error) {
+	base := strings.TrimSpace(filepath.Base(strings.ReplaceAll(raw, "\\", "/")))
+	if base == "" || base == "." || base == ".." {
+		return "", errors.New("文件名无效")
+	}
+	var sb strings.Builder
+	for _, r := range base {
+		if r < 0x20 || r == 0 || r == '/' || r == '\\' || strings.ContainsRune(`:*?"<>|`, r) {
+			sb.WriteRune('_')
+		} else {
+			sb.WriteRune(r)
+		}
+	}
+	clean := strings.TrimLeft(strings.TrimSpace(sb.String()), ".")
+	clean = strings.TrimSpace(clean)
+	if clean == "" || clean == "." || clean == ".." {
+		return "", errors.New("文件名无效")
+	}
+
+	const maxRunes = 120
+	rs := []rune(clean)
+	if len(rs) > maxRunes {
+		ext := filepath.Ext(clean)
+		extRunes := []rune(ext)
+		if len(extRunes) > 0 && len(extRunes) <= 20 && len(extRunes) < maxRunes {
+			stemLen := maxRunes - len(extRunes)
+			clean = strings.TrimSpace(string(rs[:stemLen])) + ext
+		} else {
+			clean = strings.TrimSpace(string(rs[:maxRunes]))
+		}
+		if clean == "" {
+			return "", errors.New("文件名无效")
+		}
+	}
+	return clean, nil
+}
+
+// ResolveUniqueWorkspaceFilePath resolves a non-colliding file path strictly inside workspaceDir/parentRel.
+func ResolveUniqueWorkspaceFilePath(workspaceDir, parentRel, rawName string) (absPath, finalName, entryRel string, err error) {
+	name, err := SanitizeWorkspaceFilename(rawName)
+	if err != nil {
+		return "", "", "", err
+	}
+	absParent, cleanParent, err := ResolveWithinWorkspace(workspaceDir, parentRel)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	if stem == "" {
+		stem = name
+		ext = ""
+	}
+
+	for i := 0; i <= 99; i++ {
+		candidateName := name
+		if i > 0 {
+			candidateName = stem + " (" + intToASCII(i) + ")" + ext
+		}
+		candidatePath := filepath.Join(absParent, candidateName)
+		if !IsWithinRoot(workspaceDir, candidatePath) {
+			return "", "", "", ErrOutsideRoot
+		}
+		if _, statErr := os.Lstat(candidatePath); os.IsNotExist(statErr) {
+			rel := candidateName
+			if cleanParent != "" {
+				rel = cleanParent + "/" + candidateName
+			}
+			return candidatePath, candidateName, rel, nil
+		} else if statErr != nil {
+			return "", "", "", statErr
+		}
+	}
+	return "", "", "", errors.New("同名文件过多，请先重命名后上传")
+}
+
+func intToASCII(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [12]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
+// BuildWorkspaceFileEntry builds metadata for a newly created regular workspace file.
+func BuildWorkspaceFileEntry(name, relPath string, size int64, modTime time.Time) WorkspaceFileEntry {
+	return WorkspaceFileEntry{
+		Name:    name,
+		RelPath: relPath,
+		IsDir:   false,
+		Size:    size,
+		ModTime: modTime.UTC().Format(time.RFC3339),
+		IsImage: isWorkspaceImageExt(name),
+		IsText:  isWorkspaceTextExt(name),
+	}
+}

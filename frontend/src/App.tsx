@@ -19,6 +19,7 @@ import type {
   ChatSession,
   ModelOption,
   SessionSummary,
+  StudyMode,
   TerminalLaunchRequest,
   ThemeMode,
 } from './types';
@@ -71,6 +72,7 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [searchTriggerNonce, setSearchTriggerNonce] = useState(0);
+  const [studyEntryNonce, setStudyEntryNonce] = useState(0);
   const [waitingPermCount, setWaitingPermCount] = useState(0);
   const [activeChatStreaming, setActiveChatStreaming] = useState(false);
   const [bgDoneAlert, setBgDoneAlert] = useState(false);
@@ -357,29 +359,44 @@ export default function App() {
 
   const createSessionNow = useCallback(
     async (opts?: {
+      title?: string;
+      workspace?: string;
       workspaceFolder?: string;
       novicePreset?: NovicePresetId;
       noWorkspace?: boolean;
+      studyMode?: StudyMode;
+      studyCourse?: string;
+      studyExamDate?: string;
+      studyExamScope?: string;
     }): Promise<ChatSession | null> => {
       const seq = ++selectSeqRef.current;
       const isNovice = settings?.user_mode === 'novice';
-      const effectivePreset = opts?.novicePreset ?? 'chat';
+      const effectivePreset = opts?.novicePreset ?? (opts?.studyMode ? 'work' : 'chat');
       const noviceTarget = isNovice
         ? resolveNovicePresets(models)[effectivePreset]
         : null;
-      const effectiveNoWorkspace =
-        opts?.noWorkspace ??
-        (isNovice && effectivePreset === 'chat' && opts?.workspaceFolder === undefined);
+      const effectiveNoWorkspace = opts?.studyMode
+        ? false
+        : opts?.noWorkspace ??
+          (isNovice &&
+            effectivePreset === 'chat' &&
+            opts?.workspaceFolder === undefined &&
+            opts?.workspace === undefined);
       try {
         const created = await api.createSession({
+          ...(opts?.title ? { title: opts.title } : {}),
           ...(effectiveNoWorkspace
             ? { no_workspace: true }
             : {
                 ...(settings?.workspace_scoped
                   ? { workspace_folder: opts?.workspaceFolder ?? '' }
-                  : { workspace: settings?.default_workspace }),
+                  : { workspace: opts?.workspace ?? settings?.default_workspace }),
                 no_workspace: false,
               }),
+          ...(opts?.studyMode ? { study_mode: opts.studyMode } : {}),
+          ...(opts?.studyCourse ? { study_course: opts.studyCourse } : {}),
+          ...(opts?.studyExamDate ? { study_exam_date: opts.studyExamDate } : {}),
+          ...(opts?.studyExamScope ? { study_exam_scope: opts.studyExamScope } : {}),
           ...(isNovice && noviceTarget
             ? {
                 model: noviceTarget.model,
@@ -408,6 +425,38 @@ export default function App() {
       }
     },
     [settings, models, refreshSessionsList]
+  );
+
+  const handleStartStudy = useCallback(() => {
+    activeSessionIdRef.current = null;
+    setActiveSession(null);
+    setActiveTab('chat');
+    setMobileMenuOpen(false);
+    setStudyEntryNonce((n) => n + 1);
+  }, []);
+
+  const handleNewSessionInWorkspace = useCallback(
+    (target: {
+      noWorkspace?: boolean;
+      workspace?: string;
+      workspaceFolder?: string;
+      studyCourse?: string;
+      studyMode?: StudyMode;
+    }) => {
+      if (target.noWorkspace) {
+        void createSessionNow({ noWorkspace: true, novicePreset: 'chat' });
+        return;
+      }
+      void createSessionNow({
+        noWorkspace: false,
+        workspace: target.workspace,
+        workspaceFolder: target.workspaceFolder,
+        studyCourse: target.studyCourse,
+        studyMode: target.studyMode,
+        novicePreset: target.studyMode ? 'work' : undefined,
+      });
+    },
+    [createSessionNow]
   );
 
   const handleNewSession = useCallback(() => {
@@ -859,6 +908,8 @@ export default function App() {
           setMobileMenuOpen(false);
         }}
         onNewSession={handleNewSession}
+        onStartStudy={handleStartStudy}
+        onNewSessionInWorkspace={handleNewSessionInWorkspace}
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
         sessionFilter={sessionFilter}
@@ -900,6 +951,7 @@ export default function App() {
             isAdmin={isAdmin}
             currentUser={auth.user ?? null}
             searchTriggerNonce={searchTriggerNonce}
+            studyEntryNonce={studyEntryNonce}
             jumpToMessage={jumpToMessage}
             onRefreshModels={() => void refreshModels(true)}
             onRefreshUsage={() => void refreshUsage(true)}
@@ -991,6 +1043,7 @@ export default function App() {
         workspaceScoped={Boolean(settings?.workspace_scoped)}
         onSelectSession={(sid, mid) => void handleSelectSearchHit(sid, mid)}
         onNewSession={handleNewSession}
+        onStartStudy={handleStartStudy}
         onGoToTerminal={() => isAdmin && setActiveTab('terminal')}
         onGoToSettings={() => isAdmin && setActiveTab('settings')}
         onOpenShortcuts={() => setShortcutsOpen(true)}

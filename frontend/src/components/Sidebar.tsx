@@ -25,6 +25,12 @@ import {
   PinOff,
   Keyboard,
   ShieldCheck,
+  GraduationCap,
+  FolderOpen,
+  Clock,
+  ChevronDown,
+  ChevronRight,
+  MessageCircle,
 } from 'lucide-react';
 import type {
   ActiveTab,
@@ -32,6 +38,7 @@ import type {
   AgyUsage,
   CurrentUser,
   SessionSummary,
+  StudyMode,
   ThemeMode,
   UserMode,
 } from '../types';
@@ -46,6 +53,14 @@ interface SidebarProps {
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
+  onStartStudy?: () => void;
+  onNewSessionInWorkspace?: (target: {
+    noWorkspace?: boolean;
+    workspace?: string;
+    workspaceFolder?: string;
+    studyCourse?: string;
+    studyMode?: StudyMode;
+  }) => void;
   onRenameSession: (id: string, title: string) => Promise<void>;
   onDeleteSession: (id: string) => void;
   sessionFilter?: 'active' | 'archived';
@@ -165,6 +180,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeSessionId,
   onSelectSession,
   onNewSession,
+  onStartStudy,
+  onNewSessionInWorkspace,
   onRenameSession,
   onDeleteSession,
   sessionFilter = 'active',
@@ -196,6 +213,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isNovice = userMode === 'novice';
   const [searchQuery, setSearchQuery] = useState('');
   const [channelFilter, setChannelFilter] = useState<'all' | 'web' | 'qq' | 'wechat' | 'telegram'>('all');
+  const [groupBy, setGroupBy] = useState<'workspace' | 'time'>(() => {
+    try {
+      const saved = window.localStorage.getItem('agy_sidebar_group_by');
+      if (saved === 'time' || saved === 'workspace') return saved;
+    } catch {
+      // ignore
+    }
+    return 'workspace';
+  });
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = window.localStorage.getItem('agy_sidebar_collapsed_ws_groups');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>;
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -307,9 +345,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
     else if (channelFilter === 'telegram' && !availableChannels.hasTelegram) setChannelFilter('all');
   }, [channelFilter, availableChannels]);
 
-  const groupedSessions = useMemo(() => {
+  const handleChangeGroupBy = (next: 'workspace' | 'time') => {
+    setGroupBy(next);
+    try {
+      window.localStorage.setItem('agy_sidebar_group_by', next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleGroupCollapsed = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem('agy_sidebar_collapsed_ws_groups', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const filteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = sessions.filter((sess) => {
+    return sessions.filter((sess) => {
       const { rawTitle, displayTitle, isQQSession, isWeChatSession, isTelegramSession } =
         getSessionDisplayParts(sess);
       if (channelFilter !== 'all') {
@@ -326,20 +385,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
         displayTitle.toLowerCase().includes(q) ||
         rawTitle.toLowerCase().includes(q) ||
         subText.toLowerCase().includes(q) ||
+        (sess.study_course || '').toLowerCase().includes(q) ||
         (!sess.no_workspace &&
           (workspaceScoped
             ? (sess.workspace_label || workspaceRootName || '').toLowerCase().includes(q)
             : (sess.workspace || '').toLowerCase().includes(q)))
       );
     });
+  }, [sessions, searchQuery, channelFilter, isNovice, workspaceScoped, workspaceRootName]);
 
+  const groupedSessions = useMemo(() => {
     const groups: Record<DateGroupKey, SessionSummary[]> = {
       pinned: [],
       today: [],
       week: [],
       earlier: [],
     };
-    for (const sess of filtered) {
+    for (const sess of filteredSessions) {
       if (sessionFilter === 'active' && sess.pinned) {
         groups.pinned.push(sess);
       } else {
@@ -350,7 +412,131 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (['pinned', 'today', 'week', 'earlier'] as DateGroupKey[])
       .filter((key) => groups[key].length > 0)
       .map((key) => ({ key, label: DATE_GROUP_LABELS[key], items: groups[key] }));
-  }, [sessions, searchQuery, channelFilter, sessionFilter, isNovice, workspaceScoped, workspaceRootName]);
+  }, [filteredSessions, sessionFilter]);
+
+  const workspaceGroups = useMemo(() => {
+    interface WSGroup {
+      key: string;
+      label: string;
+      tooltip: string;
+      kind: 'chat' | 'study' | 'folder';
+      items: SessionSummary[];
+      hasPinned: boolean;
+      latestTs: number;
+      rawWorkspace?: string;
+      workspaceFolder?: string;
+      studyCourse?: string;
+      studyMode?: StudyMode;
+    }
+
+    const map = new Map<string, WSGroup>();
+    const rootFallback = workspaceRootName || '我的工作区';
+
+    for (const sess of filteredSessions) {
+      let key: string;
+      let label: string;
+      let tooltip: string;
+      let kind: 'chat' | 'study' | 'folder' = 'folder';
+      let rawWorkspace: string | undefined;
+      let workspaceFolder: string | undefined;
+
+      if (sess.no_workspace) {
+        key = '__no_workspace__';
+        label = '纯对话（无工作区）';
+        tooltip = '未关联本地或 NAS 文件夹的纯对话会话';
+        kind = 'chat';
+      } else if (workspaceScoped) {
+        const wsLabel = (sess.workspace_label || rootFallback).trim();
+        key = `scoped:${wsLabel}`;
+        tooltip = wsLabel;
+        if (wsLabel.includes(' / ')) {
+          const parts = wsLabel.split(' / ');
+          const sub = parts.slice(1).join(' / ');
+          label = sub;
+          workspaceFolder = sub;
+        } else {
+          label = `${wsLabel} (根目录)`;
+          workspaceFolder = '';
+        }
+      } else {
+        const norm = (sess.workspace || '/').replace(/\/+$/, '') || '/';
+        key = `abs:${norm}`;
+        tooltip = norm;
+        rawWorkspace = norm;
+        const parts = norm.split('/').filter(Boolean);
+        label = parts[parts.length - 1] || norm;
+      }
+
+      if (sess.study_mode && kind !== 'chat') {
+        kind = 'study';
+      }
+
+      const ts = Date.parse(sess.updated_at || sess.created_at || '') || 0;
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(sess);
+        if (sess.pinned && sessionFilter === 'active') existing.hasPinned = true;
+        if (ts > existing.latestTs) existing.latestTs = ts;
+        if (sess.study_mode && existing.kind !== 'chat') {
+          existing.kind = 'study';
+          if (!existing.studyCourse && sess.study_course) existing.studyCourse = sess.study_course;
+          if (!existing.studyMode) existing.studyMode = sess.study_mode;
+        }
+      } else {
+        map.set(key, {
+          key,
+          label,
+          tooltip,
+          kind,
+          items: [sess],
+          hasPinned: Boolean(sess.pinned && sessionFilter === 'active'),
+          latestTs: ts,
+          rawWorkspace,
+          workspaceFolder,
+          studyCourse: sess.study_course,
+          studyMode: sess.study_mode,
+        });
+      }
+    }
+
+    const list = Array.from(map.values());
+
+    // Disambiguate unscoped folders that share the same basename.
+    if (!workspaceScoped) {
+      const labelCounts = new Map<string, number>();
+      for (const g of list) {
+        if (g.rawWorkspace) {
+          labelCounts.set(g.label, (labelCounts.get(g.label) || 0) + 1);
+        }
+      }
+      for (const g of list) {
+        if (g.rawWorkspace && (labelCounts.get(g.label) || 0) > 1) {
+          const parts = g.rawWorkspace.split('/').filter(Boolean);
+          if (parts.length >= 2) {
+            g.label = `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+          }
+        }
+      }
+    }
+
+    for (const g of list) {
+      g.items.sort((a, b) => {
+        if (sessionFilter === 'active' && Boolean(a.pinned) !== Boolean(b.pinned)) {
+          return a.pinned ? -1 : 1;
+        }
+        const ta = Date.parse(a.updated_at || a.created_at || '') || 0;
+        const tb = Date.parse(b.updated_at || b.created_at || '') || 0;
+        return tb - ta;
+      });
+    }
+
+    list.sort((a, b) => {
+      if (a.hasPinned !== b.hasPinned) return a.hasPinned ? -1 : 1;
+      return b.latestTs - a.latestTs;
+    });
+
+    return list;
+  }, [filteredSessions, sessionFilter, workspaceScoped, workspaceRootName]);
 
   const renderSidebarBody = (attachSearchRef: boolean) => (
     <aside className="flex h-full w-72 max-w-[82vw] shrink-0 flex-col border-r border-slate-200 bg-white lg:w-64 dark:border-slate-800/90 dark:bg-slate-900/95">
@@ -364,7 +550,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             Antigravity
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            {isNovice ? '智能助手 · v0.1.51' : 'fnOS 工作台 · v0.1.51'}
+            {isNovice ? '智能助手 · v0.1.52' : 'fnOS 工作台 · v0.1.52'}
           </div>
         </div>
         {onToggleCollapse && (
@@ -436,16 +622,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </nav>
       ) : (
-        <div className="p-2.5">
+        <div className="grid grid-cols-[1fr_auto] gap-1.5 p-2.5">
           <button
             type="button"
             onClick={onNewSession}
             title="新建对话 (Ctrl/Cmd+Shift+N)"
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-500 active:scale-[0.99]"
+            className="flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-indigo-500 active:scale-[0.99]"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4 shrink-0" />
             <span>新建对话</span>
           </button>
+          {onStartStudy && (
+            <button
+              type="button"
+              onClick={onStartStudy}
+              title="进入学习模式（按课程整理教材 · 探索与考前复习）"
+              className="flex items-center justify-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-700 shadow-2xs transition hover:border-emerald-300 hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+            >
+              <GraduationCap className="h-4 w-4 shrink-0" />
+              <span>学习</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -470,24 +667,73 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* Sessions list */}
-      <div className="flex items-center justify-between border-t border-slate-200 px-4 pb-1.5 pt-3 dark:border-slate-800/80">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-          历史会话
-        </span>
-        {isAdmin ? (
-          <button
-            onClick={onNewSession}
-            title="新建对话 (Ctrl/Cmd+Shift+N)"
-            className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:text-slate-200"
-          >
-            <Plus className="h-3 w-3" />
-            <span>新对话</span>
-          </button>
-        ) : (
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 tabular-nums dark:bg-slate-800 dark:text-slate-400">
-            {sessions.length}
+      <div className="flex items-center justify-between gap-1.5 border-t border-slate-200 px-3.5 pb-1.5 pt-3 dark:border-slate-800/80">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            历史会话
           </span>
-        )}
+          {!isAdmin && (
+            <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 tabular-nums dark:bg-slate-800 dark:text-slate-400">
+              {sessions.length}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {sessions.length > 0 && (
+            <div
+              role="group"
+              aria-label="会话分组方式"
+              className="inline-flex rounded-lg border border-slate-200/80 bg-slate-100/80 p-0.5 text-[10px] dark:border-slate-800 dark:bg-slate-950/70"
+            >
+              <button
+                type="button"
+                onClick={() => handleChangeGroupBy('workspace')}
+                title="按工作区/课程分类"
+                className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 font-medium transition ${
+                  groupBy === 'workspace'
+                    ? 'bg-white text-slate-800 shadow-2xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-300'
+                }`}
+              >
+                <FolderOpen className="h-3 w-3" />
+                <span>目录</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeGroupBy('time')}
+                title="按时间排序"
+                className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 font-medium transition ${
+                  groupBy === 'time'
+                    ? 'bg-white text-slate-800 shadow-2xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-300'
+                }`}
+              >
+                <Clock className="h-3 w-3" />
+                <span>时间</span>
+              </button>
+            </div>
+          )}
+          {isAdmin && onStartStudy && (
+            <button
+              type="button"
+              onClick={onStartStudy}
+              title="进入学习模式"
+              className="flex items-center justify-center rounded-lg bg-emerald-50 p-1 text-emerald-700 transition hover:bg-emerald-600 hover:text-white dark:bg-emerald-500/15 dark:text-emerald-300"
+            >
+              <GraduationCap className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              onClick={onNewSession}
+              title="新建对话 (Ctrl/Cmd+Shift+N)"
+              className="flex items-center gap-0.5 rounded-lg bg-slate-100 px-1.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-indigo-600 hover:text-white dark:bg-slate-800 dark:text-slate-200"
+            >
+              <Plus className="h-3 w-3" />
+              <span>新建</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {onChangeSessionFilter && (!isNovice || archivedCount > 0 || sessionFilter === 'archived') && (
@@ -629,231 +875,500 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      <div className="flex-1 space-y-2.5 overflow-y-auto px-2.5 py-1.5">
+      <div className="flex-1 space-y-2 overflow-y-auto px-2.5 py-1.5">
         {sessions.length === 0 ? (
           <div className="px-2 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
             {sessionFilter === 'archived' ? '暂无已归档会话' : '暂无历史会话'}
           </div>
-        ) : groupedSessions.length === 0 ? (
+        ) : filteredSessions.length === 0 ? (
           <div className="px-2 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
             未找到匹配的会话
           </div>
         ) : (
-          groupedSessions.map((group) => (
-            <div key={group.key} className="space-y-0.5">
-              <div className="px-2 pb-0.5 text-[10px] font-medium text-slate-400 dark:text-slate-500">
-                {group.label}
-              </div>
-              {group.items.map((sess) => {
-                const isSelected = activeTab === 'chat' && sess.id === activeSessionId;
-                const { displayTitle, isQQSession, isWeChatSession, isTelegramSession } =
-                  getSessionDisplayParts(sess);
-                const isEditing = editingId === sess.id;
-                const isConfirmingDelete = confirmDeleteId === sess.id;
-
+          groupBy === 'workspace'
+            ? workspaceGroups.map((wg) => {
+                const isCollapsed = Boolean(collapsedGroups[wg.key]) && !searchQuery.trim();
                 return (
-                  <div
-                    key={sess.id}
-                    onClick={() => {
-                      if (isEditing || isConfirmingDelete) return;
-                      onSelectSession(sess.id);
-                    }}
-                    className={`group relative flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition ${
-                      isSelected
-                        ? 'bg-indigo-50/75 text-slate-900 ring-1 ring-indigo-200/70 dark:bg-indigo-500/15 dark:text-white dark:ring-indigo-500/25'
-                        : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {isSelected && (
-                      <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
-                    )}
-                    <div className="min-w-0 flex-1 pr-1">
-                      {isEditing ? (
-                        <input
-                          ref={editInputRef}
-                          type="text"
-                          value={editingTitle}
-                          onChange={(e) => setEditingTitle(e.target.value)}
-                          onClick={(e) => e.stopPropagation()}
-                          onBlur={() => {
-                            void commitRename(sess);
-                          }}
-                          onKeyDown={(e) => {
-                            const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
-                            if (e.key === 'Enter' && !isComposing) {
-                              e.preventDefault();
-                              void commitRename(sess);
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelRename();
-                            }
-                          }}
-                          className="w-full rounded-lg border border-indigo-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 focus:outline-none dark:border-indigo-500 dark:bg-slate-950 dark:text-white"
-                        />
-                      ) : (
-                        <div className="flex items-center gap-1.5">
-                          {sess.pinned && sessionFilter === 'active' && (
-                            <span title="已置顶" className="shrink-0 text-amber-500 dark:text-amber-400">
-                              <Pin className="h-3 w-3" />
-                            </span>
-                          )}
-                          {isQQSession && (
-                            <span title="QQ 机器人会话" className="shrink-0">
-                              <QQPenguinIcon className="h-3.5 w-3.5" />
-                            </span>
-                          )}
-                          {isWeChatSession && (
-                            <span title="微信通道会话" className="shrink-0">
-                              <WeChatIcon className="h-3.5 w-3.5" />
-                            </span>
-                          )}
-                          {isTelegramSession && (
-                            <span title="Telegram 通道会话" className="shrink-0">
-                              <TelegramIcon className="h-3.5 w-3.5" />
-                            </span>
-                          )}
-                          <div
-                            onDoubleClick={(e) => {
-                              e.stopPropagation();
-                              startRename(sess);
-                            }}
-                            title="双击重命名"
-                            className="truncate font-medium"
-                          >
-                            {displayTitle}
-                          </div>
-                          {!isNovice && sess.permission_mode === 'auto-safe' && (
-                            <span
-                              title="安全自动批准"
-                              className="shrink-0 text-emerald-500 dark:text-emerald-400"
-                            >
-                              <ShieldCheck className="h-3 w-3" />
-                            </span>
-                          )}
-                          {sess.running && (
-                            <span
-                              title="任务正在后台运行"
-                              className="shrink-0 text-indigo-500 dark:text-indigo-400"
-                            >
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      <div
-                        title={`${formatSessionWorkspaceSub(
-                          sess,
-                          isNovice,
-                          workspaceScoped,
-                          workspaceRootName
-                        )} · ${sess.message_count} 条消息`}
-                        className="flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500"
+                  <div key={wg.key} className="space-y-0.5">
+                    <div
+                      title={wg.tooltip}
+                      className="group/ws flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100/80 dark:text-slate-400 dark:hover:bg-slate-800/60"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleGroupCollapsed(wg.key)}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       >
-                        <span className="min-w-0 truncate">
-                          {formatSessionWorkspaceSub(
-                            sess,
-                            isNovice,
-                            workspaceScoped,
-                            workspaceRootName
-                          )}
-                        </span>
-                        {sess.message_count > 0 && (
-                          <span className="shrink-0 tabular-nums">· {sess.message_count}条</span>
+                        {isCollapsed ? (
+                          <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
                         )}
-                        <span className="ml-auto shrink-0 tabular-nums opacity-80">
-                          {formatRelativeTime(sess.updated_at || sess.created_at)}
+                        {wg.kind === 'study' ? (
+                          <GraduationCap className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+                        ) : wg.kind === 'chat' ? (
+                          <MessageCircle className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                        ) : (
+                          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate text-slate-600 dark:text-slate-300">
+                          {wg.label}
                         </span>
-                      </div>
-                    </div>
-
-                    {!isEditing &&
-                      (isConfirmingDelete ? (
-                        <div
-                          className="flex shrink-0 items-center gap-1"
-                          onClick={(e) => e.stopPropagation()}
+                        <span className="shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-400 tabular-nums dark:bg-slate-800 dark:text-slate-500">
+                          {wg.items.length}
+                        </span>
+                      </button>
+                      {onNewSessionInWorkspace && sessionFilter === 'active' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNewSessionInWorkspace({
+                              noWorkspace: wg.kind === 'chat',
+                              workspace: wg.rawWorkspace,
+                              workspaceFolder: wg.workspaceFolder,
+                              studyCourse: wg.kind === 'study' ? wg.studyCourse || wg.label : undefined,
+                              studyMode: wg.kind === 'study' ? wg.studyMode || 'explore' : undefined,
+                            });
+                          }}
+                          title={`在「${wg.label}」下新建对话`}
+                          aria-label={`在「${wg.label}」下新建对话`}
+                          className="shrink-0 rounded p-0.5 text-slate-400 opacity-0 transition hover:bg-indigo-100 hover:text-indigo-600 group-hover/ws:opacity-100 focus:opacity-100 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-300"
                         >
-                          <button
-                            type="button"
-                            onClick={() => confirmDelete(sess.id)}
-                            className="rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white transition hover:bg-rose-500"
-                          >
-                            确认
-                          </button>
-                          <button
-                            type="button"
-                            onClick={cancelDelete}
-                            title="取消删除"
-                            className="rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-                          {onPinSession && sessionFilter === 'active' && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void onPinSession(sess.id, !sess.pinned);
-                              }}
-                              title={sess.pinned ? '取消置顶' : '置顶会话'}
-                              className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-amber-600 dark:hover:bg-slate-700 dark:hover:text-amber-400"
-                            >
-                              {sess.pinned ? (
-                                <PinOff className="h-3 w-3" />
-                              ) : (
-                                <Pin className="h-3 w-3" />
-                              )}
-                            </button>
-                          )}
-                          {onArchiveSession && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void onArchiveSession(sess.id, !sess.archived);
-                              }}
-                              title={sess.archived ? '取消归档' : '归档会话'}
-                              className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-indigo-600 dark:hover:bg-slate-700 dark:hover:text-indigo-300"
-                            >
-                              {sess.archived ? (
-                                <ArchiveRestore className="h-3 w-3" />
-                              ) : (
-                                <Archive className="h-3 w-3" />
-                              )}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              startRename(sess);
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                    {!isCollapsed &&
+                      wg.items.map((sess) => {
+                        const isSelected = activeTab === 'chat' && sess.id === activeSessionId;
+                        const { displayTitle, isQQSession, isWeChatSession, isTelegramSession } =
+                          getSessionDisplayParts(sess);
+                        const isEditing = editingId === sess.id;
+                        const isConfirmingDelete = confirmDeleteId === sess.id;
+                        return (
+                          <div
+                            key={sess.id}
+                            onClick={() => {
+                              if (isEditing || isConfirmingDelete) return;
+                              onSelectSession(sess.id);
                             }}
-                            title="重命名会话"
-                            className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                            className={`group relative ml-2 flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 text-xs transition ${
+                              isSelected
+                                ? 'bg-indigo-50/75 text-slate-900 ring-1 ring-indigo-200/70 dark:bg-indigo-500/15 dark:text-white dark:ring-indigo-500/25'
+                                : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50 dark:hover:text-slate-200'
+                            }`}
                           >
-                            <Pencil className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              requestDelete(sess.id);
-                            }}
-                            title="删除会话"
-                            className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-500"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      ))}
+                            {isSelected && (
+                              <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+                            )}
+                            <div className="min-w-0 flex-1 pr-1">
+                              {isEditing ? (
+                                <input
+                                  ref={editInputRef}
+                                  type="text"
+                                  value={editingTitle}
+                                  onChange={(e) => setEditingTitle(e.target.value)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onBlur={() => {
+                                    void commitRename(sess);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+                                    if (e.key === 'Enter' && !isComposing) {
+                                      e.preventDefault();
+                                      void commitRename(sess);
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      cancelRename();
+                                    }
+                                  }}
+                                  className="w-full rounded-lg border border-indigo-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 focus:outline-none dark:border-indigo-500 dark:bg-slate-950 dark:text-white"
+                                />
+                              ) : (
+                                <div className="flex items-center gap-1">
+                                  {sess.pinned && sessionFilter === 'active' && (
+                                    <span title="已置顶" className="shrink-0 text-amber-500 dark:text-amber-400">
+                                      <Pin className="h-3 w-3" />
+                                    </span>
+                                  )}
+                                  {isQQSession && (
+                                    <span title="QQ 机器人会话" className="shrink-0">
+                                      <QQPenguinIcon className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
+                                  {isWeChatSession && (
+                                    <span title="微信通道会话" className="shrink-0">
+                                      <WeChatIcon className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
+                                  {isTelegramSession && (
+                                    <span title="Telegram 通道会话" className="shrink-0">
+                                      <TelegramIcon className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
+                                  <div
+                                    onDoubleClick={(e) => {
+                                      e.stopPropagation();
+                                      startRename(sess);
+                                    }}
+                                    title="双击重命名"
+                                    className="truncate font-medium"
+                                  >
+                                    {displayTitle}
+                                  </div>
+                                  {sess.study_mode && (
+                                    <span
+                                      className={`shrink-0 rounded px-1 py-0.25 text-[9px] font-medium ${
+                                        sess.study_mode === 'review'
+                                          ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                      }`}
+                                    >
+                                      {sess.study_mode === 'review' ? '复习' : '探索'}
+                                    </span>
+                                  )}
+                                  {!isNovice && sess.permission_mode === 'auto-safe' && (
+                                    <span
+                                      title="安全自动批准"
+                                      className="shrink-0 text-emerald-500 dark:text-emerald-400"
+                                    >
+                                      <ShieldCheck className="h-3 w-3" />
+                                    </span>
+                                  )}
+                                  {sess.running && (
+                                    <span
+                                      title="任务正在后台运行"
+                                      className="shrink-0 text-indigo-500 dark:text-indigo-400"
+                                    >
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              <div className="flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500">
+                                <span className="truncate tabular-nums">
+                                  {sess.message_count > 0 ? `${sess.message_count} 条消息` : '新对话'}
+                                </span>
+                                <span className="ml-auto shrink-0 tabular-nums opacity-80">
+                                  {formatRelativeTime(sess.updated_at || sess.created_at)}
+                                </span>
+                              </div>
+                            </div>
+                            {!isEditing &&
+                              (isConfirmingDelete ? (
+                                <div
+                                  className="flex shrink-0 items-center gap-1"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => confirmDelete(sess.id)}
+                                    className="rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white transition hover:bg-rose-500"
+                                  >
+                                    确认
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={cancelDelete}
+                                    title="取消删除"
+                                    className="rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+                                  {onPinSession && sessionFilter === 'active' && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void onPinSession(sess.id, !sess.pinned);
+                                      }}
+                                      title={sess.pinned ? '取消置顶' : '置顶会话'}
+                                      className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-amber-600 dark:hover:bg-slate-700 dark:hover:text-amber-400"
+                                    >
+                                      {sess.pinned ? (
+                                        <PinOff className="h-3 w-3" />
+                                      ) : (
+                                        <Pin className="h-3 w-3" />
+                                      )}
+                                    </button>
+                                  )}
+                                  {onArchiveSession && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void onArchiveSession(sess.id, !sess.archived);
+                                      }}
+                                      title={sess.archived ? '取消归档' : '归档会话'}
+                                      className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-indigo-600 dark:hover:bg-slate-700 dark:hover:text-indigo-300"
+                                    >
+                                      {sess.archived ? (
+                                        <ArchiveRestore className="h-3 w-3" />
+                                      ) : (
+                                        <Archive className="h-3 w-3" />
+                                      )}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      startRename(sess);
+                                    }}
+                                    title="重命名会话"
+                                    className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      requestDelete(sess.id);
+                                    }}
+                                    title="删除会话"
+                                    className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-500"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                          </div>
+                        );
+                      })}
                   </div>
                 );
-              })}
-            </div>
-          ))
-        )}
+              })
+            : groupedSessions.map((group) => (
+                <div key={group.key} className="space-y-0.5">
+                  <div className="px-2 pb-0.5 text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                    {group.label}
+                  </div>
+                  {group.items.map((sess) => {
+                    const isSelected = activeTab === 'chat' && sess.id === activeSessionId;
+                    const { displayTitle, isQQSession, isWeChatSession, isTelegramSession } =
+                      getSessionDisplayParts(sess);
+                    const isEditing = editingId === sess.id;
+                    const isConfirmingDelete = confirmDeleteId === sess.id;
+
+                    return (
+                      <div
+                        key={sess.id}
+                        onClick={() => {
+                          if (isEditing || isConfirmingDelete) return;
+                          onSelectSession(sess.id);
+                        }}
+                        className={`group relative flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition ${
+                          isSelected
+                            ? 'bg-indigo-50/75 text-slate-900 ring-1 ring-indigo-200/70 dark:bg-indigo-500/15 dark:text-white dark:ring-indigo-500/25'
+                            : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {isSelected && (
+                          <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-indigo-500 dark:bg-indigo-400" />
+                        )}
+                        <div className="min-w-0 flex-1 pr-1">
+                          {isEditing ? (
+                            <input
+                              ref={editInputRef}
+                              type="text"
+                              value={editingTitle}
+                              onChange={(e) => setEditingTitle(e.target.value)}
+                              onClick={(e) => e.stopPropagation()}
+                              onBlur={() => {
+                                void commitRename(sess);
+                              }}
+                              onKeyDown={(e) => {
+                                const isComposing = e.nativeEvent.isComposing || e.keyCode === 229;
+                                if (e.key === 'Enter' && !isComposing) {
+                                  e.preventDefault();
+                                  void commitRename(sess);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  cancelRename();
+                                }
+                              }}
+                              className="w-full rounded-lg border border-indigo-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 focus:outline-none dark:border-indigo-500 dark:bg-slate-950 dark:text-white"
+                            />
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              {sess.pinned && sessionFilter === 'active' && (
+                                <span title="已置顶" className="shrink-0 text-amber-500 dark:text-amber-400">
+                                  <Pin className="h-3 w-3" />
+                                </span>
+                              )}
+                              {isQQSession && (
+                                <span title="QQ 机器人会话" className="shrink-0">
+                                  <QQPenguinIcon className="h-3.5 w-3.5" />
+                                </span>
+                              )}
+                              {isWeChatSession && (
+                                <span title="微信通道会话" className="shrink-0">
+                                  <WeChatIcon className="h-3.5 w-3.5" />
+                                </span>
+                              )}
+                              {isTelegramSession && (
+                                <span title="Telegram 通道会话" className="shrink-0">
+                                  <TelegramIcon className="h-3.5 w-3.5" />
+                                </span>
+                              )}
+                              <div
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  startRename(sess);
+                                }}
+                                title="双击重命名"
+                                className="truncate font-medium"
+                              >
+                                {displayTitle}
+                              </div>
+                              {sess.study_mode && (
+                                <span
+                                  className={`shrink-0 rounded px-1 py-0.25 text-[9px] font-medium ${
+                                    sess.study_mode === 'review'
+                                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                                      : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {sess.study_mode === 'review' ? '复习' : '探索'}
+                                </span>
+                              )}
+                              {!isNovice && sess.permission_mode === 'auto-safe' && (
+                                <span
+                                  title="安全自动批准"
+                                  className="shrink-0 text-emerald-500 dark:text-emerald-400"
+                                >
+                                  <ShieldCheck className="h-3 w-3" />
+                                </span>
+                              )}
+                              {sess.running && (
+                                <span
+                                  title="任务正在后台运行"
+                                  className="shrink-0 text-indigo-500 dark:text-indigo-400"
+                                >
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          <div
+                            title={`${formatSessionWorkspaceSub(
+                              sess,
+                              isNovice,
+                              workspaceScoped,
+                              workspaceRootName
+                            )} · ${sess.message_count} 条消息`}
+                            className="flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-500"
+                          >
+                            <span className="min-w-0 truncate">
+                              {formatSessionWorkspaceSub(
+                                sess,
+                                isNovice,
+                                workspaceScoped,
+                                workspaceRootName
+                              )}
+                            </span>
+                            {sess.message_count > 0 && (
+                              <span className="shrink-0 tabular-nums">· {sess.message_count}条</span>
+                            )}
+                            <span className="ml-auto shrink-0 tabular-nums opacity-80">
+                              {formatRelativeTime(sess.updated_at || sess.created_at)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {!isEditing &&
+                          (isConfirmingDelete ? (
+                            <div
+                              className="flex shrink-0 items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => confirmDelete(sess.id)}
+                                className="rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white transition hover:bg-rose-500"
+                              >
+                                确认
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelDelete}
+                                title="取消删除"
+                                className="rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex shrink-0 items-center gap-0.5 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+                              {onPinSession && sessionFilter === 'active' && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onPinSession(sess.id, !sess.pinned);
+                                  }}
+                                  title={sess.pinned ? '取消置顶' : '置顶会话'}
+                                  className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-amber-600 dark:hover:bg-slate-700 dark:hover:text-amber-400"
+                                >
+                                  {sess.pinned ? (
+                                    <PinOff className="h-3 w-3" />
+                                  ) : (
+                                    <Pin className="h-3 w-3" />
+                                  )}
+                                </button>
+                              )}
+                              {onArchiveSession && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onArchiveSession(sess.id, !sess.archived);
+                                  }}
+                                  title={sess.archived ? '取消归档' : '归档会话'}
+                                  className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-indigo-600 dark:hover:bg-slate-700 dark:hover:text-indigo-300"
+                                >
+                                  {sess.archived ? (
+                                    <ArchiveRestore className="h-3 w-3" />
+                                  ) : (
+                                    <Archive className="h-3 w-3" />
+                                  )}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  startRename(sess);
+                                }}
+                                title="重命名会话"
+                                className="rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  requestDelete(sess.id);
+                                }}
+                                title="删除会话"
+                                className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              )))
+        }
       </div>
 
       {/* Bottom status, theme toggle & logout */}

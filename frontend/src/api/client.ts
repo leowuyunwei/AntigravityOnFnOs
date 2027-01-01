@@ -8,6 +8,7 @@ import type {
   BrowseResponse,
   ChatSSEEvent,
   ChatSession,
+  CourseFolderResult,
   ModelOption,
   NASUser,
   ProxyTestResult,
@@ -19,6 +20,7 @@ import type {
   ScopedFoldersResponse,
   SessionSearchHit,
   SessionSummary,
+  StudyMode,
   TelegramConfigPatch,
   TelegramStatus,
   WeChatConfigPatch,
@@ -243,6 +245,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ name }),
     }),
+  createCourseFolder: (course_name: string, parent_workspace?: string) =>
+    request<CourseFolderResult>('/api/workspace/course-folder', {
+      method: 'POST',
+      body: JSON.stringify({ course_name, parent_workspace }),
+    }),
 
   listSessions: (filter: 'active' | 'archived' | 'all' = 'active') =>
     request<{ sessions: SessionSummary[]; archived_count?: number }>(
@@ -274,6 +281,34 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ parent, name }),
     }),
+  uploadSessionFile: async (
+    id: string,
+    file: File,
+    parent = ''
+  ): Promise<WorkspaceFileEntry> => {
+    const fd = new FormData();
+    if (parent) fd.append('parent', parent);
+    fd.append('file', file);
+    const res = await fetch(
+      apiUrl(`/api/sessions/${encodeURIComponent(id)}/files/upload`),
+      {
+        method: 'POST',
+        credentials: 'include',
+        body: fd,
+      }
+    );
+    if (!res.ok) {
+      let msg = `上传失败 (${res.status})`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.error) msg = errBody.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    return res.json() as Promise<WorkspaceFileEntry>;
+  },
   createSession: (payload: {
     title?: string;
     workspace?: string;
@@ -283,6 +318,10 @@ export const api = {
     model?: string;
     effort?: string;
     permission_mode?: string;
+    study_mode?: StudyMode | '';
+    study_course?: string;
+    study_exam_date?: string;
+    study_exam_scope?: string;
   }) =>
     request<ChatSession>('/api/sessions', {
       method: 'POST',
@@ -300,6 +339,10 @@ export const api = {
       model?: string;
       effort?: string;
       permission_mode?: string;
+      study_mode?: StudyMode | '';
+      study_course?: string;
+      study_exam_date?: string;
+      study_exam_scope?: string;
       pinned?: boolean;
       archived?: boolean;
     }

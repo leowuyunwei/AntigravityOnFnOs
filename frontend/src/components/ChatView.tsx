@@ -44,6 +44,11 @@ import {
   Eraser,
   Bell,
   BellOff,
+  GraduationCap,
+  Compass,
+  ClipboardCheck,
+  Calendar,
+  Upload,
 } from 'lucide-react';
 import { api, apiUrl, HTTPError, streamSessionChat, subscribeSessionStream } from '../api/client';
 import type {
@@ -55,15 +60,18 @@ import type {
   ChatRunSnapshot,
   ChatSSEEvent,
   ChatSession,
+  CourseFolderResult,
   CurrentUser,
   ModelOption,
   PermissionRequest,
   ScopedFolder,
+  StudyMode,
   ToolCall,
 } from '../types';
 import { DirPickerModal } from './DirPickerModal';
 import { ModelEffortMenu } from './ModelEffortMenu';
 import { ScopedWorkspaceModal } from './ScopedWorkspaceModal';
+import { StudySetupPanel } from './StudySetupPanel';
 import { WorkspaceFilesDrawer } from './WorkspaceFilesDrawer';
 import { copyToClipboard, extractLocalFilePath, openPathInFnOS } from '../utils/fnosBridge';
 import {
@@ -541,15 +549,22 @@ interface ChatViewProps {
   isAdmin?: boolean;
   currentUser?: CurrentUser | null;
   searchTriggerNonce?: number;
+  studyEntryNonce?: number;
   jumpToMessage?: { sessionId: string; messageId: string; nonce: number } | null;
   onRefreshModels: () => void;
   onRefreshUsage?: () => void;
   onRefreshStatus: () => void;
   onSessionUpdated: (sess: ChatSession) => void;
   onCreateSession: (opts?: {
+    title?: string;
+    workspace?: string;
     workspaceFolder?: string;
     novicePreset?: NovicePresetId;
     noWorkspace?: boolean;
+    studyMode?: StudyMode;
+    studyCourse?: string;
+    studyExamDate?: string;
+    studyExamScope?: string;
   }) => Promise<ChatSession | null>;
   onRenameSession?: (id: string, title: string) => Promise<void>;
   onArchiveSession?: (id: string, archived: boolean) => Promise<void>;
@@ -926,6 +941,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   isAdmin = true,
   currentUser,
   searchTriggerNonce = 0,
+  studyEntryNonce = 0,
   jumpToMessage = null,
   onRefreshModels,
   onRefreshUsage,
@@ -990,6 +1006,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [pendingFolder, setPendingFolder] = useState<string | null>(null);
   const [pendingNovicePreset, setPendingNovicePreset] = useState<NovicePresetId>('chat');
   const [pendingNoWorkspace, setPendingNoWorkspace] = useState(true);
+
+  // Study mode state
+  const [studyDraftActive, setStudyDraftActive] = useState(false);
+  const [studyDraftSubMode, setStudyDraftSubMode] = useState<StudyMode>('explore');
+  const [editingExamInfo, setEditingExamInfo] = useState(false);
+  const [examDateDraft, setExamDateDraft] = useState('');
+  const [examScopeDraft, setExamScopeDraft] = useState('');
+  const [uploadingTextbook, setUploadingTextbook] = useState(false);
+  const studyUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const lastStudyNonceRef = useRef<number>(studyEntryNonce);
 
   // Attachments state
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
@@ -1431,6 +1457,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     } else if (session.no_workspace) {
       setFilesDrawerOpen(false);
     }
+    if (session?.id && !session.study_mode) {
+      setStudyDraftActive(false);
+    }
+    setEditingExamInfo(false);
+    setExamDateDraft(session?.study_exam_date || '');
+    setExamScopeDraft(session?.study_exam_scope || '');
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
     requestAnimationFrame(() => {
@@ -1695,6 +1727,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
 
+  useEffect(() => {
+    if (studyEntryNonce === lastStudyNonceRef.current) return;
+    lastStudyNonceRef.current = studyEntryNonce;
+    setStudyDraftActive(true);
+    setStudyDraftSubMode('explore');
+    setPendingNoWorkspace(false);
+  }, [studyEntryNonce]);
+
   const updateMeta = async (patch: {
     workspace?: string;
     workspace_folder?: string;
@@ -1703,6 +1743,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     model?: string;
     effort?: string;
     permission_mode?: string;
+    study_mode?: StudyMode | '';
+    study_course?: string;
+    study_exam_date?: string;
+    study_exam_scope?: string;
   }) => {
     let target = session;
     if (!target) {
@@ -2002,7 +2046,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const isScoped = Boolean(settings?.workspace_scoped);
-  const isNoWorkspace = session ? Boolean(session.no_workspace) : isNovice && pendingNoWorkspace;
+  const activeStudyMode: StudyMode | null =
+    session?.study_mode || (studyDraftActive ? studyDraftSubMode : null);
+  const isStudyMode = activeStudyMode !== null;
+  const isNoWorkspace = isStudyMode
+    ? false
+    : session
+      ? Boolean(session.no_workspace)
+      : isNovice && pendingNoWorkspace;
   const hasWorkspace = !isNoWorkspace;
   const workspace = session?.workspace || settings?.default_workspace || '/vol1';
   const effectiveRootName =
@@ -2396,6 +2447,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [isNovice, activeNovicePreset, noviceChatQuotaGroup, noviceWorkQuotaGroup]);
 
   const handleSelectNovicePreset = async (preset: NovicePresetId) => {
+    setStudyDraftActive(false);
     setPendingNovicePreset(preset);
     const target = novicePresets[preset];
     if (preset === 'chat') {
@@ -2411,12 +2463,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
           effort: target.effort,
           permission_mode: settings?.auto_approve ? 'auto-safe' : 'default',
           no_workspace: true,
+          study_mode: '',
         });
       } else {
         await updateMeta({
           model: target.model,
           effort: target.effort,
           permission_mode: settings?.auto_approve ? 'auto-safe' : 'default',
+          ...(session.study_mode ? { study_mode: '' } : {}),
         });
       }
       return;
@@ -2429,6 +2483,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       model: target.model,
       effort: target.effort,
       permission_mode: settings?.auto_approve ? 'auto-safe' : 'default',
+      ...(session.study_mode ? { study_mode: '' } : {}),
       ...(session.no_workspace
         ? {
             no_workspace: false,
@@ -2437,6 +2492,136 @@ export const ChatView: React.FC<ChatViewProps> = ({
         : {}),
     });
   };
+
+  const handleEnterStudyMode = () => {
+    setPendingNoWorkspace(false);
+    setStudyDraftActive(true);
+    setStudyDraftSubMode(session?.study_mode || 'explore');
+    if (session && messages.length > 0 && !session.study_mode && !session.no_workspace) {
+      void updateMeta({
+        study_mode: 'explore',
+        study_course: friendlyWorkspaceName,
+      });
+    }
+  };
+
+  const handleSelectOrCreateCourse = async (
+    courseName: string,
+    folderResult: CourseFolderResult
+  ): Promise<ChatSession | null> => {
+    const mode: StudyMode = activeStudyMode || 'explore';
+    setPendingNoWorkspace(false);
+    setStudyDraftActive(true);
+    setStudyDraftSubMode(mode);
+    if (isScoped) {
+      setPendingFolder(folderResult.workspace_folder);
+    }
+    if (!session || messages.length === 0) {
+      if (session) {
+        try {
+          const updated = await api.updateSession(session.id, {
+            title: `${courseName}学习`,
+            no_workspace: false,
+            ...(isScoped
+              ? { workspace_folder: folderResult.workspace_folder }
+              : { workspace: folderResult.workspace }),
+            study_mode: mode,
+            study_course: courseName,
+          });
+          onSessionUpdated(updated);
+          return updated;
+        } catch {
+          return null;
+        }
+      }
+      return onCreateSession({
+        title: `${courseName}学习`,
+        noWorkspace: false,
+        ...(isScoped
+          ? { workspaceFolder: folderResult.workspace_folder }
+          : { workspace: folderResult.workspace }),
+        studyMode: mode,
+        studyCourse: courseName,
+        novicePreset: 'work',
+      });
+    }
+    return onCreateSession({
+      title: `${courseName}学习`,
+      noWorkspace: false,
+      ...(isScoped
+        ? { workspaceFolder: folderResult.workspace_folder }
+        : { workspace: folderResult.workspace }),
+      studyMode: mode,
+      studyCourse: courseName,
+      novicePreset: 'work',
+    });
+  };
+
+  const handleChangeStudySubMode = async (mode: StudyMode) => {
+    setStudyDraftSubMode(mode);
+    if (session && session.study_mode !== mode) {
+      await updateMeta({ study_mode: mode });
+    }
+  };
+
+  const handleSaveExamAndStartReview = async (
+    examDate: string,
+    examScope: string,
+    readiness: string
+  ) => {
+    if (!session) return;
+    setStudyDraftSubMode('review');
+    const updated = await api
+      .updateSession(session.id, {
+        study_mode: 'review',
+        study_exam_date: examDate,
+        study_exam_scope: examScope,
+      })
+      .catch(() => null);
+    if (updated) {
+      onSessionUpdated(updated);
+    }
+    const course = session.study_course || friendlyWorkspaceName || '当前课程';
+    const lines = [
+      `请开启《${course}》的考试复习模式。`,
+      examDate ? `- 考试时间：${examDate}` : '- 考试时间：暂未确定（请先帮我按合理周期规划，也欢迎继续确认）',
+      examScope ? `- 考试范围：${examScope}` : '- 考试范围：教材全部章节',
+      readiness ? `- 当前掌握程度：${readiness}` : '',
+      '',
+      '请先结合课程文件夹里的电子教材为我制定清晰的分阶段复习计划，然后再开始第 1 题问答复习。',
+    ].filter(Boolean);
+    void handleSend(lines.join('\n'));
+  };
+
+  const handleQuickUploadTextbook = async (fileList: FileList | File[]) => {
+    if (!session?.id || uploadingTextbook) return;
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setUploadingTextbook(true);
+    try {
+      for (const f of files) {
+        await api.uploadSessionFile(session.id, f, '');
+      }
+      showFileToast(true, `已上传 ${files.length} 份教材资料到「${session.study_course || '课程文件夹'}」`);
+    } catch (err) {
+      showFileToast(false, err instanceof Error ? err.message : '教材上传失败');
+    } finally {
+      setUploadingTextbook(false);
+    }
+  };
+
+  const examCountdownLabel = useMemo(() => {
+    const raw = session?.study_exam_date?.trim();
+    if (!raw) return '';
+    const target = Date.parse(`${raw}T00:00:00`);
+    if (Number.isNaN(target)) return raw;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const diffDays = Math.round((target - today) / 86400000);
+    if (diffDays > 0) return `距考试 ${diffDays} 天`;
+    if (diffDays === 0) return '今天考试';
+    return `已过 ${Math.abs(diffDays)} 天`;
+  }, [session?.study_exam_date]);
 
   const selectedQuotaGroup = useMemo(
     () => matchQuotaGroupForModel(model, models, usage),
@@ -2729,6 +2914,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       (onForkSession || messages.length > 0) && (
                         <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                       )}
+                    {isStudyMode && session.study_mode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          setStudyDraftActive(false);
+                          void updateMeta({ study_mode: '' });
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <GraduationCap className="h-3.5 w-3.5 text-emerald-500" />
+                        <span>退出学习模式</span>
+                      </button>
+                    )}
                     {onForkSession && (
                       <button
                         type="button"
@@ -2894,6 +3093,135 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
+      {/* Active Study Mode compact status bar */}
+      {isStudyMode && session?.study_course && (
+        <div className="shrink-0 border-b border-emerald-200/80 bg-emerald-50/70 px-3 py-2 sm:px-4 dark:border-emerald-500/20 dark:bg-emerald-950/30">
+          <input
+            ref={studyUploadInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) void handleQuickUploadTextbook(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                <GraduationCap className="h-4 w-4 shrink-0" />
+                <span className="max-w-[160px] truncate">《{session.study_course}》</span>
+              </span>
+              <div className="inline-flex rounded-full border border-emerald-200 bg-white/90 p-0.5 text-[11px] dark:border-emerald-500/30 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => void handleChangeStudySubMode('explore')}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition ${
+                    activeStudyMode === 'explore'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600 hover:text-emerald-700 dark:text-slate-300'
+                  }`}
+                >
+                  <Compass className="h-3 w-3" />
+                  <span>自由探索</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleChangeStudySubMode('review')}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition ${
+                    activeStudyMode === 'review'
+                      ? 'bg-amber-500 text-white'
+                      : 'text-slate-600 hover:text-amber-700 dark:text-slate-300'
+                  }`}
+                >
+                  <ClipboardCheck className="h-3 w-3" />
+                  <span>考试复习</span>
+                </button>
+              </div>
+              {activeStudyMode === 'review' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExamDateDraft(session.study_exam_date || '');
+                    setExamScopeDraft(session.study_exam_scope || '');
+                    setEditingExamInfo((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-300/80 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 transition hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
+                >
+                  <Calendar className="h-3 w-3" />
+                  <span>
+                    {examCountdownLabel || '补充考试信息'}
+                  </span>
+                </button>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={uploadingTextbook}
+                onClick={() => studyUploadInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-300/80 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-300"
+              >
+                {uploadingTextbook ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Upload className="h-3 w-3" />
+                )}
+                <span>上传教材</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilesDrawerOpen(true)}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-amber-300 hover:text-amber-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+              >
+                <FolderOpen className="h-3 w-3 text-amber-500" />
+                <span className="hidden sm:inline">教材文件夹</span>
+              </button>
+            </div>
+          </div>
+          {editingExamInfo && activeStudyMode === 'review' && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await updateMeta({
+                  study_exam_date: examDateDraft.trim(),
+                  study_exam_scope: examScopeDraft.trim(),
+                });
+                setEditingExamInfo(false);
+              }}
+              className="mx-auto mt-2 flex max-w-4xl flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-white/95 p-2.5 dark:border-amber-500/30 dark:bg-slate-900"
+            >
+              <input
+                type="date"
+                value={examDateDraft}
+                onChange={(e) => setExamDateDraft(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <input
+                type="text"
+                value={examScopeDraft}
+                onChange={(e) => setExamScopeDraft(e.target.value)}
+                placeholder="考试范围，如：第1-4章"
+                className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-medium text-white hover:bg-amber-500"
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingExamInfo(false)}
+                className="rounded-lg px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                取消
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
       {/* Archived session notice banner */}
       {session?.archived && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/90 px-3 py-2 text-xs text-slate-600 sm:px-4 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300">
@@ -2953,6 +3281,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
         >
         <div className="mx-auto max-w-4xl space-y-4 sm:space-y-5">
           {messages.length === 0 && !draftMsg ? (
+            isStudyMode ? (
+              <StudySetupPanel
+                session={session}
+                isScoped={isScoped}
+                isNovice={isNovice}
+                defaultWorkspace={settings?.default_workspace || '/vol1'}
+                workspaceRootName={effectiveRootName}
+                activeSubMode={activeStudyMode || 'explore'}
+                onChangeSubMode={handleChangeStudySubMode}
+                onSelectOrCreateCourse={handleSelectOrCreateCourse}
+                onSaveExamAndStartReview={handleSaveExamAndStartReview}
+                onQuickSend={(text) => void handleSend(text)}
+                onOpenFilesDrawer={() => setFilesDrawerOpen(true)}
+                onExitStudy={() => {
+                  setStudyDraftActive(false);
+                  if (session?.study_mode) {
+                    void updateMeta({ study_mode: '' });
+                  }
+                }}
+              />
+            ) : (
             <div className="flex flex-col items-center justify-center py-10 text-center sm:py-16">
               <div className="relative mb-4">
                 <div className="pointer-events-none absolute -inset-3 rounded-full bg-indigo-500/12 blur-xl dark:bg-indigo-500/18" />
@@ -2981,65 +3330,96 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     : '直接提问、分析代码、处理 NAS 文件或输入 / 呼出快捷命令'}
               </p>
 
+              {!isNovice && (
+                <button
+                  type="button"
+                  onClick={handleEnterStudyMode}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/80 px-3.5 py-1.5 text-xs font-medium text-emerald-700 shadow-2xs transition hover:border-emerald-400 hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                >
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  <span>进入学习模式（按课程整理教材 · 探索与考前复习）</span>
+                </button>
+              )}
+
               {isNovice && (
-                <div className="mt-5 grid w-full max-w-lg grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="mt-5 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-3">
                   <button
                     type="button"
                     onClick={() => void handleSelectNovicePreset('chat')}
-                    className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition duration-150 ${
-                      activeNovicePreset === 'chat'
+                    className={`flex items-start gap-2.5 rounded-2xl border p-3.5 text-left transition duration-150 ${
+                      !isStudyMode && activeNovicePreset === 'chat'
                         ? 'border-indigo-400 bg-indigo-50/75 text-indigo-900 shadow-xs ring-1 ring-indigo-300/60 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-100 dark:ring-indigo-500/30'
                         : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300'
                     }`}
                   >
                     <span
-                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                        activeNovicePreset === 'chat'
+                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                        !isStudyMode && activeNovicePreset === 'chat'
                           ? 'bg-indigo-600 text-white shadow-xs dark:bg-indigo-500'
                           : 'bg-indigo-50 text-indigo-500 dark:bg-indigo-500/15 dark:text-indigo-400'
                       }`}
                     >
-                      <MessageCircle className="h-4.5 w-4.5" />
+                      <MessageCircle className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs font-semibold">Chat 对话</span>
-                        <span className="rounded-full bg-indigo-100/90 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-200">
+                        <span className="rounded-full bg-indigo-100/90 px-1.5 py-0.5 text-[9px] font-medium text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-200">
                           免选文件夹
                         </span>
                       </div>
                       <div className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-                        日常问答、写作、翻译、识图，不访问 NAS 文件
+                        日常问答与写作，不访问 NAS 文件
                       </div>
                     </div>
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleSelectNovicePreset('work')}
-                    className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition duration-150 ${
-                      activeNovicePreset === 'work'
+                    className={`flex items-start gap-2.5 rounded-2xl border p-3.5 text-left transition duration-150 ${
+                      !isStudyMode && activeNovicePreset === 'work'
                         ? 'border-amber-400 bg-amber-50/75 text-amber-950 shadow-xs ring-1 ring-amber-300/60 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-100 dark:ring-amber-500/30'
                         : 'border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300'
                     }`}
                   >
                     <span
-                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                        activeNovicePreset === 'work'
+                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                        !isStudyMode && activeNovicePreset === 'work'
                           ? 'bg-amber-500 text-white shadow-xs dark:bg-amber-500'
                           : 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400'
                       }`}
                     >
-                      <Briefcase className="h-4.5 w-4.5" />
+                      <Briefcase className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs font-semibold">Work 工作</span>
-                        <span className="rounded-full bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-500/25 dark:text-amber-200">
+                        <span className="rounded-full bg-amber-100/90 px-1.5 py-0.5 text-[9px] font-medium text-amber-800 dark:bg-amber-500/25 dark:text-amber-200">
                           管理文件夹
                         </span>
                       </div>
                       <div className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-                        读写 NAS 文件夹，整理资料与深度任务
+                        读写 NAS 文件夹与复杂任务
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleEnterStudyMode}
+                    className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 text-left text-slate-700 transition duration-150 hover:border-emerald-400 hover:bg-emerald-50/40 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:border-emerald-500/50"
+                  >
+                    <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                      <GraduationCap className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold">Study 学习</span>
+                        <span className="rounded-full bg-emerald-100/90 px-1.5 py-0.5 text-[9px] font-medium text-emerald-800 dark:bg-emerald-500/25 dark:text-emerald-200">
+                          教材复习
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                        建课程文件夹、自由探索与考前问答
                       </div>
                     </div>
                   </button>
@@ -3336,6 +3716,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ))}
               </div>
             </div>
+            )
           ) : (
             displayedMessages.map((msg, msgIdx) => {
               const isStreamingMsg = msg.id.startsWith('stream-');
@@ -4318,11 +4699,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }
               }}
               placeholder={
-                isNovice
-                  ? isNoWorkspace
-                    ? '随便聊聊、问问题，或拖入图片和文件让我帮你看...'
-                    : '告诉我你想怎么处理这个文件夹里的资料，支持拖入图片或文件...'
-                  : '描述任务或提出问题，输入 / 选择命令，支持粘贴或拖拽图片/文件...'
+                isStudyMode
+                  ? activeStudyMode === 'review'
+                    ? '输入你的回答，或告诉 AI 需要调整复习计划...'
+                    : '结合教材提出你的问题，或继续追问某个知识点...'
+                  : isNovice
+                    ? isNoWorkspace
+                      ? '随便聊聊、问问题，或拖入图片和文件让我帮你看...'
+                      : '告诉我你想怎么处理这个文件夹里的资料，支持拖入图片或文件...'
+                    : '描述任务或提出问题，输入 / 选择命令，支持粘贴或拖拽图片/文件...'
               }
               className="max-h-40 min-h-[44px] w-full resize-none overflow-hidden bg-transparent px-1.5 py-1.5 text-base text-slate-900 placeholder-slate-400 focus:outline-none sm:text-sm dark:text-white dark:placeholder-slate-500"
             />
@@ -4352,7 +4737,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <button
                         type="button"
                         role="radio"
-                        aria-checked={activeNovicePreset === 'chat'}
+                        aria-checked={!isStudyMode && activeNovicePreset === 'chat'}
                         onClick={() => void handleSelectNovicePreset('chat')}
                         title={[
                           `Chat 对话 · ${novicePresets.chat.resolvedLabel}`,
@@ -4361,20 +4746,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ]
                           .filter(Boolean)
                           .join('\n')}
-                        className={`flex h-7 items-center gap-1 rounded-full px-2.5 font-medium transition sm:px-3 ${
-                          activeNovicePreset === 'chat'
+                        className={`flex h-7 items-center gap-1 rounded-full px-2 font-medium transition sm:px-2.5 ${
+                          !isStudyMode && activeNovicePreset === 'chat'
                             ? 'bg-white text-indigo-700 shadow-xs dark:bg-slate-800 dark:text-indigo-300'
                             : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                         }`}
                       >
                         <MessageCircle className="h-3.5 w-3.5 shrink-0" />
                         <span>Chat</span>
-                        <span className="hidden sm:inline">对话</span>
                       </button>
                       <button
                         type="button"
                         role="radio"
-                        aria-checked={activeNovicePreset === 'work'}
+                        aria-checked={!isStudyMode && activeNovicePreset === 'work'}
                         onClick={() => void handleSelectNovicePreset('work')}
                         title={[
                           `Work 工作 · ${novicePresets.work.resolvedLabel}`,
@@ -4383,15 +4767,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ]
                           .filter(Boolean)
                           .join('\n')}
-                        className={`flex h-7 items-center gap-1 rounded-full px-2.5 font-medium transition sm:px-3 ${
-                          activeNovicePreset === 'work'
+                        className={`flex h-7 items-center gap-1 rounded-full px-2 font-medium transition sm:px-2.5 ${
+                          !isStudyMode && activeNovicePreset === 'work'
                             ? 'bg-indigo-600 text-white shadow-xs dark:bg-indigo-500'
                             : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                         }`}
                       >
                         <Briefcase className="h-3.5 w-3.5 shrink-0" />
                         <span>Work</span>
-                        <span className="hidden sm:inline">工作</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={isStudyMode}
+                        onClick={handleEnterStudyMode}
+                        title="Study 学习模式：按课程建立文件夹、放入电子教材，支持自由探索与考试复习"
+                        className={`flex h-7 items-center gap-1 rounded-full px-2 font-medium transition sm:px-2.5 ${
+                          isStudyMode
+                            ? 'bg-emerald-600 text-white shadow-xs dark:bg-emerald-500'
+                            : 'text-slate-500 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-300'
+                        }`}
+                      >
+                        <GraduationCap className="h-3.5 w-3.5 shrink-0" />
+                        <span>Study</span>
                       </button>
                     </div>
 

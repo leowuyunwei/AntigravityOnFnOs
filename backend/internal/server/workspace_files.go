@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/fsapi"
 	"github.com/Rogue324/AntigravityOnFnOs/backend/internal/session"
@@ -193,4 +194,76 @@ func (s *Server) handleMkdirSessionFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusCreated, entry)
+}
+
+const maxWorkspaceUploadSize = 100 << 20 // 100 MB per textbook / workspace file
+
+func (s *Server) handleUploadSessionFile(w http.ResponseWriter, r *http.Request) {
+	ws, rootA, _, strictScoped, _, status, errMsg := s.resolveSessionWorkspace(r)
+	if status != http.StatusOK {
+		writeError(w, status, errMsg)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxWorkspaceUploadSize+2*1024*1024)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "文件过大或上传格式错误（单文件上限 100MB）")
+		return
+	}
+
+	parent := strings.TrimSpace(r.FormValue("parent"))
+	absParent, _, err := fsapi.ResolveWithinWorkspace(ws, parent)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if strictScoped && !fsapi.IsWithinRoot(rootA, absParent) {
+		writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "缺少上传文件")
+		return
+	}
+	defer file.Close()
+
+	destPath, finalName, entryRel, err := fsapi.ResolveUniqueWorkspaceFilePath(ws, parent, header.Filename)
+	if err != nil {
+		if errors.Is(err, fsapi.ErrOutsideRoot) {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strictScoped && !fsapi.IsWithinRoot(rootA, destPath) {
+		writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+		return
+	}
+
+	dst, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "无法保存文件到工作区")
+		return
+	}
+	written, err := copyWithLimit(dst, file, maxWorkspaceUploadSize)
+	_ = dst.Close()
+	if errors.Is(err, errUploadTooLarge) {
+		_ = os.Remove(destPath)
+		writeError(w, http.StatusRequestEntityTooLarge, "文件超过 100MB 大小限制")
+		return
+	}
+	if err != nil {
+		_ = os.Remove(destPath)
+		writeError(w, http.StatusInternalServerError, "写入文件失败")
+		return
+	}
+
+	modTime := time.Now()
+	if st, statErr := os.Stat(destPath); statErr == nil {
+		modTime = st.ModTime()
+	}
+	writeJSON(w, http.StatusCreated, fsapi.BuildWorkspaceFileEntry(finalName, entryRel, written, modTime))
 }

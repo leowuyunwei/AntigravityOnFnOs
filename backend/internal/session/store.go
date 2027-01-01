@@ -65,6 +65,10 @@ type Session struct {
 	Model          string    `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
 	PermissionMode string     `json:"permission_mode,omitempty"`
+	StudyMode      string     `json:"study_mode,omitempty"` // "" | "explore" | "review"
+	StudyCourse    string     `json:"study_course,omitempty"`
+	StudyExamDate  string     `json:"study_exam_date,omitempty"`
+	StudyExamScope string     `json:"study_exam_scope,omitempty"`
 	Pinned         bool       `json:"pinned,omitempty"`
 	Archived       bool       `json:"archived,omitempty"`
 	ArchivedAt     *time.Time `json:"archived_at,omitempty"`
@@ -88,6 +92,8 @@ type Summary struct {
 	Model          string     `json:"model,omitempty"`
 	Effort         string     `json:"effort,omitempty"`
 	PermissionMode string     `json:"permission_mode,omitempty"`
+	StudyMode      string     `json:"study_mode,omitempty"`
+	StudyCourse    string     `json:"study_course,omitempty"`
 	Pinned         bool       `json:"pinned,omitempty"`
 	Archived       bool       `json:"archived,omitempty"`
 	ArchivedAt     *time.Time `json:"archived_at,omitempty"`
@@ -161,6 +167,8 @@ func (s *Store) ListFiltered(include func(*Session) bool) []Summary {
 			Model:          sess.Model,
 			Effort:         sess.Effort,
 			PermissionMode: sess.PermissionMode,
+			StudyMode:      sess.StudyMode,
+			StudyCourse:    sess.StudyCourse,
 			Pinned:         sess.Pinned,
 			Archived:       sess.Archived,
 			ArchivedAt:     archivedAt,

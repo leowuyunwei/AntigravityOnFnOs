@@ -355,3 +355,92 @@ func (s *Server) handleCreateWorkspaceFolder(w http.ResponseWriter, r *http.Requ
 		"label":     fsapi.FormatWorkspaceLabel(rootA, targetPath),
 	})
 }
+
+func (s *Server) handleCreateCourseFolder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CourseName      string `json:"course_name"`
+		ParentWorkspace string `json:"parent_workspace"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	courseName, err := fsapi.ValidateFolderName(body.CourseName)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	user := s.currentUser(r)
+	rootA := s.userWorkspaceRoot(user)
+	strictScoped := user.FromGateway && !user.IsAdmin && rootA != ""
+
+	var baseRoot string
+	if rootA != "" {
+		baseRoot = rootA
+	} else if pw := strings.TrimSpace(body.ParentWorkspace); pw != "" {
+		baseRoot = pw
+	} else if def := strings.TrimSpace(s.cfgStore.Get().DefaultWorkspace); def != "" {
+		baseRoot = def
+	} else {
+		baseRoot = s.cfgStore.Paths().HomeDir
+	}
+
+	cleanBase, err := fsapi.EnsureScopedRoot(baseRoot)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target := filepath.Join(cleanBase, courseName)
+	if !fsapi.IsWithinRoot(cleanBase, target) {
+		writeError(w, http.StatusForbidden, fsapi.ErrOutsideRoot.Error())
+		return
+	}
+
+	created := false
+	if _, err := os.Lstat(target); err == nil {
+		st, statErr := os.Stat(target)
+		if statErr != nil || !st.IsDir() || !fsapi.IsWithinRoot(cleanBase, target) {
+			writeError(w, http.StatusBadRequest, "同名路径已存在但不是有效的文件夹")
+			return
+		}
+	} else if os.IsNotExist(err) {
+		if mkErr := os.Mkdir(target, 0o755); mkErr != nil {
+			if os.IsExist(mkErr) {
+				st, statErr := os.Stat(target)
+				if statErr != nil || !st.IsDir() || !fsapi.IsWithinRoot(cleanBase, target) {
+					writeError(w, http.StatusBadRequest, "同名路径已存在但不是有效的文件夹")
+					return
+				}
+			} else {
+				writeError(w, http.StatusInternalServerError, "创建课程文件夹失败，请检查目录权限")
+				return
+			}
+		} else {
+			created = true
+		}
+	} else {
+		writeError(w, http.StatusInternalServerError, "检查课程文件夹时发生错误")
+		return
+	}
+
+	wsOut := target
+	if strictScoped {
+		wsOut = ""
+	}
+	label := courseName
+	if rootA != "" {
+		label = fsapi.FormatWorkspaceLabel(cleanBase, target)
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{
+		"course_name":      courseName,
+		"workspace":        wsOut,
+		"workspace_folder": courseName,
+		"workspace_label":  label,
+		"created":          created,
+	})
+}
